@@ -233,7 +233,7 @@ bool Persistor<ObjectCache>::run() {
   std::vector<typename ObjectCache::EvictionIterator> evictionItrs;
   auto poolIds = objCache_.l1Cache_->getRegularPoolIds();
   for (auto poolId : poolIds) {
-    evictionItrs.emplace_back(objCache_.getEvictionIterator(poolId));
+    objCache_.appendEvictionIterators(poolId, evictionItrs);
   }
 
   size_t finished = 0;

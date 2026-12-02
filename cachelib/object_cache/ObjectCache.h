@@ -756,9 +756,21 @@ class ObjectCache : public ObjectCacheBase<AllocatorT> {
     return hdl;
   }
 
+  // With sharded MM containers this covers shard 0 only; see
+  // appendEvictionIterators().
   EvictionIterator getEvictionIterator(PoolId pid) const noexcept {
     auto& mmContainer = this->l1Cache_->getMMContainer(pid, 0 /* classId */);
     return mmContainer.getEvictionIterator();
+  }
+
+  // Appends one eviction iterator per MM container shard of the pool, in shard
+  // order.
+  void appendEvictionIterators(PoolId pid,
+                               std::vector<EvictionIterator>& itrs) const {
+    this->l1Cache_->forEachMMContainerShard(
+        pid, 0 /* classId */, [&itrs](const auto& mmContainer) {
+          itrs.emplace_back(mmContainer.getEvictionIterator());
+        });
   }
 
   template <typename A, typename B>
@@ -820,6 +832,7 @@ void ObjectCache<AllocatorT>::init() {
   l1Config.setCacheName(config_.cacheName)
       .setCacheSize(cacheSize)
       .setAccessConfig({config_.l1HashTablePower, config_.l1LockPower})
+      .setMMContainerShards(config_.mmContainerShards)
       .setDefaultAllocSizes({l1AllocSize})
       .enableItemReaperInBackground(config_.reaperInterval)
       .setEventTracker(std::move(config_.legacyEventTracker))

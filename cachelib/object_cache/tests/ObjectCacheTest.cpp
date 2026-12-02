@@ -1678,6 +1678,50 @@ class ObjectCacheTest : public ::testing::Test {
     EXPECT_EQ(evictionItrDumpAfter, evictionItrDumpBefore);
   }
 
+  void testPersistenceWithMMContainerShards() {
+    auto persistBaseFilePath = std::tmpnam(nullptr);
+    ObjectCacheConfig config;
+    config.setCacheName("test")
+        .setCacheCapacity(10'000 /*l1EntriesLimit*/)
+        .setNumShards(3)
+        .setMMContainerShards(4)
+        .setItemDestructor([&](ObjectCacheDestructorData data) {
+          data.deleteObject<ThriftFoo>();
+        })
+        .enablePersistenceWithEvictionOrder(
+            persistBaseFilePath,
+            [&](typename ObjectCache::Serializer serializer) {
+              return serializer.template serialize<ThriftFoo>();
+            },
+            [&](typename ObjectCache::Deserializer deserializer) {
+              return deserializer.template deserialize<ThriftFoo>();
+            });
+
+    const int numItems = 2000;
+    {
+      auto objcache = ObjectCache::create(config);
+      for (int i = 0; i < numItems; i++) {
+        auto object = std::make_unique<ThriftFoo>();
+        object->a().value() = i;
+        object->b().value() = i + 1;
+        object->c().value() = i + 2;
+        objcache->insertOrReplace(fmt::format("key_{}", i), std::move(object));
+      }
+      ASSERT_EQ(objcache->persist(), true);
+    }
+
+    auto objcache = ObjectCache::create(config);
+    ASSERT_EQ(objcache->recover(), true);
+    EXPECT_EQ(objcache->getNumEntries(), static_cast<uint64_t>(numItems));
+    for (int i = 0; i < numItems; i++) {
+      auto found = objcache->template find<ThriftFoo>(fmt::format("key_{}", i));
+      ASSERT_NE(nullptr, found);
+      EXPECT_EQ(folly::copy(found->a().value()), i);
+      EXPECT_EQ(folly::copy(found->b().value()), i + 1);
+      EXPECT_EQ(folly::copy(found->c().value()), i + 2);
+    }
+  }
+
   void testPersistenceNonThrift() {
     auto persistBaseFilePath = std::tmpnam(nullptr);
     size_t threadsCount = 10;
@@ -2451,6 +2495,11 @@ TYPED_TEST(ObjectCacheTest, PersistenceHighLoad) {
 TYPED_TEST(ObjectCacheTest, PersistenceWithEvictionOrder) {
   if (!std::is_same_v<TypeParam, TinyLFUAllocator>) {
     this->testPersistenceWithEvictionOrder();
+  }
+}
+TYPED_TEST(ObjectCacheTest, PersistenceWithMMContainerShards) {
+  if (!std::is_same_v<TypeParam, TinyLFUAllocator>) {
+    this->testPersistenceWithMMContainerShards();
   }
 }
 TYPED_TEST(ObjectCacheTest, PersistenceNonThrift) {

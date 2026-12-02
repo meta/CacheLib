@@ -174,6 +174,12 @@ struct ObjectCacheConfig {
 
   ObjectCacheConfig& setEvictionSearchLimit(uint32_t _evictionSearchLimit);
 
+  // Split the MM container of every L1 shard into this many independently
+  // locked shards (see CacheAllocatorConfig::setMMContainerShards). Must be a
+  // power of two no larger than 64; values above 1 are only supported for
+  // MMLru and MM2Q.
+  ObjectCacheConfig& setMMContainerShards(uint32_t _mmContainerShards);
+
   // We will delay worker start until user explicitly calls
   // ObjectCache::startCacheWorkers()
   ObjectCacheConfig& setDelayCacheWorkersStart();
@@ -326,6 +332,9 @@ struct ObjectCacheConfig {
   // The maximum number of tries to search for an object to evict
   // 0 means it's infinite
   uint32_t evictionSearchLimit{50};
+
+  // Number of MM container shards per L1 shard. 1 means not sharded.
+  uint32_t mmContainerShards{1};
 
   // The memory mode to use from Object Size, FreeMemory and RSS
   // Object Size has no memory tracking but ensures the number of objects
@@ -591,6 +600,13 @@ template <typename T>
 ObjectCacheConfig<T>& ObjectCacheConfig<T>::setEvictionSearchLimit(
     uint32_t _evictionSearchLimit) {
   evictionSearchLimit = _evictionSearchLimit;
+  return *this;
+}
+
+template <typename T>
+ObjectCacheConfig<T>& ObjectCacheConfig<T>::setMMContainerShards(
+    uint32_t _mmContainerShards) {
+  mmContainerShards = _mmContainerShards;
   return *this;
 }
 
