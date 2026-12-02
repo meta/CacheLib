@@ -223,10 +223,6 @@ struct Stats {
   // we're currently writing into flash.
   mutable util::PercentileStats nvmPutSize_;
 
-  using PerPoolClassAtomicCounters =
-      std::array<std::array<AtomicCounter, MemoryAllocator::kMaxClasses>,
-                 MemoryPoolManager::kMaxPools>;
-
   // count of a stat for a specific allocation class
   using PerPoolClassTLCounters =
       std::array<std::array<TLCounter, MemoryAllocator::kMaxClasses>,
@@ -241,8 +237,8 @@ struct Stats {
   // per-thread values wrap; the sum is exact once quiesced but a racing read
   // can transiently underflow.
   std::unique_ptr<PerPoolClassTLCounters> fragmentationSize{};
-  std::unique_ptr<PerPoolClassAtomicCounters> chainedItemEvictions{};
-  std::unique_ptr<PerPoolClassAtomicCounters> regularItemEvictions{};
+  std::unique_ptr<PerPoolClassTLCounters> chainedItemEvictions{};
+  std::unique_ptr<PerPoolClassTLCounters> regularItemEvictions{};
 
   // Evictions skipped due to filtering
   AtomicCounter evictFiltered{0};

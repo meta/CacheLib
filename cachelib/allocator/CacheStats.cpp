@@ -30,20 +30,10 @@ void Stats::init() {
   evictionAttempts = std::make_unique<PerPoolClassTLCounters>();
   fragmentationSize = std::make_unique<PerPoolClassTLCounters>();
   allocFailures = std::make_unique<PerPoolClassTLCounters>();
-  chainedItemEvictions = std::make_unique<PerPoolClassAtomicCounters>();
-  regularItemEvictions = std::make_unique<PerPoolClassAtomicCounters>();
-  auto initToZero = [](auto& a) {
-    for (auto& s : a) {
-      for (auto& c : s) {
-        c.set(0);
-      }
-    }
-  };
-
+  chainedItemEvictions = std::make_unique<PerPoolClassTLCounters>();
+  regularItemEvictions = std::make_unique<PerPoolClassTLCounters>();
   // TL counters start at zero; set(0) would allocate a thread-local slot per
   // counter on this thread.
-  initToZero(*chainedItemEvictions);
-  initToZero(*regularItemEvictions);
 }
 
 template <int>
