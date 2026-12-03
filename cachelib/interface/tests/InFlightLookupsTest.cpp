@@ -16,8 +16,8 @@
 
 #include <folly/CancellationToken.h>
 #include <folly/coro/Baton.h>
-#include <folly/coro/BlockingWait.h>
 #include <folly/coro/CurrentExecutor.h>
+#include <folly/coro/GtestHelpers.h>
 #include <folly/coro/Task.h>
 #include <folly/coro/WithCancellation.h>
 #include <folly/executors/ManualExecutor.h>
@@ -35,9 +35,11 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "cachelib/allocator/CacheAllocator.h"
 #include "cachelib/common/Time.h"
 #include "cachelib/interface/InFlightTransfers.h"
 #include "cachelib/interface/components/tests/CacheComponentFactory.h"
@@ -49,7 +51,6 @@ using LookupResult = InFlightTransfers::LookupResult;
 using SharedLookupResult = InFlightTransfers::SharedLookupResult;
 using LookupTask = folly::coro::Task<SharedLookupResult>;
 
-using folly::coro::blockingWait;
 using folly::coro::Task;
 
 template <typename T>
@@ -194,15 +195,15 @@ TEST(InFlightLookupsTest, ConcurrentAdmissionRunsOneFactoryWhenAwaited) {
   }
 }
 
-TEST(InFlightLookupsTest, FactoryCanReenterAndAwaitDifferentKey) {
+CO_TEST(InFlightLookupsTest, FactoryCanReenterAndAwaitDifferentKey) {
   auto transfers = std::make_shared<InFlightTransfers>();
   auto first = transfers->coalesceLookup("key", [transfers] {
     // Acquiring a token for the same key exercises the very same entry mutex.
     EXPECT_TRUE(transfers->tryAcquireTransferToken("key"));
     return lookupOtherKey(transfers);
   });
-  const auto result = blockingWait(std::move(first));
-  ASSERT_TRUE(result->hasError());
+  const auto result = (co_await std::move(first));
+  CO_ASSERT_TRUE(result->hasError());
   EXPECT_EQ(result->error().error_, "first key only");
 }
 
@@ -287,7 +288,7 @@ TEST(InFlightLookupsTest,
   EXPECT_TRUE(gateLifetime.expired());
 }
 
-TEST(InFlightLookupsTest, TasksCanOutliveRegistryAndTemporaryKey) {
+CO_TEST(InFlightLookupsTest, TasksCanOutliveRegistryAndTemporaryKey) {
   std::optional<LookupTask> first;
   std::optional<LookupTask> second;
   {
@@ -298,12 +299,12 @@ TEST(InFlightLookupsTest, TasksCanOutliveRegistryAndTemporaryKey) {
     second.emplace(
         transfers.coalesceLookup(std::string(100, 'k'), unexpectedLookup));
   }
-  const auto result = blockingWait(std::move(*first));
+  const auto result = (co_await std::move(*first));
   expectMiss(result);
-  EXPECT_EQ(result, blockingWait(std::move(*second)));
+  EXPECT_EQ(result, (co_await std::move(*second)));
 }
 
-TEST(InFlightLookupsTest, DroppingUnstartedLookupUnblocksFollowersWithMiss) {
+CO_TEST(InFlightLookupsTest, DroppingUnstartedLookupUnblocksFollowersWithMiss) {
   folly::ManualExecutor executor;
   InFlightTransfers transfers;
   auto first =
@@ -315,55 +316,54 @@ TEST(InFlightLookupsTest, DroppingUnstartedLookupUnblocksFollowersWithMiss) {
 
   first.reset();
   executor.drain();
-  ASSERT_TRUE(follower.isReady());
+  CO_ASSERT_TRUE(follower.isReady());
   auto abandoned = std::move(follower).get();
   expectMiss(abandoned);
-  auto replacement = blockingWait(transfers.coalesceLookup(
+  auto replacement = (co_await transfers.coalesceLookup(
       "key", []() -> Task<LookupResult> { co_return std::nullopt; }));
   expectMiss(replacement);
   EXPECT_NE(abandoned, replacement);
 }
 
-TEST(InFlightLookupsTest, RetainedOldTasksAndResultsDoNotClearReplacement) {
+CO_TEST(InFlightLookupsTest, RetainedOldTasksAndResultsDoNotClearReplacement) {
   InFlightTransfers transfers;
   auto old = transfers.coalesceLookup(
       "key", []() -> Task<LookupResult> { co_return std::nullopt; });
   auto lateOld = transfers.coalesceLookup("key", unexpectedLookup);
-  auto retained = blockingWait(std::move(old));
+  auto retained = (co_await std::move(old));
   auto replacement =
       transfers.coalesceLookup("key", []() -> Task<LookupResult> {
         co_return makeError(Error::Code::FIND_FAILED, "replacement");
       });
 
-  EXPECT_EQ(retained, blockingWait(std::move(lateOld)));
+  EXPECT_EQ(retained, (co_await std::move(lateOld)));
   retained.reset();
   auto joined = transfers.coalesceLookup("key", unexpectedLookup);
-  const auto result = blockingWait(std::move(replacement));
-  EXPECT_EQ(result, blockingWait(std::move(joined)));
-  ASSERT_TRUE(result->hasError());
+  const auto result = (co_await std::move(replacement));
+  EXPECT_EQ(result, (co_await std::move(joined)));
+  CO_ASSERT_TRUE(result->hasError());
   EXPECT_EQ(result->error().error_, "replacement");
 }
 
-TEST(InFlightLookupsTest, LookupSurvivesEvictionAndPromotion) {
+CO_TEST(InFlightLookupsTest, LookupSurvivesEvictionAndPromotion) {
   folly::ManualExecutor executor;
   InFlightTransfers transfers;
   const auto gate = std::make_shared<folly::coro::Baton>();
   auto eviction = transfers.tryAcquireTransferToken("key");
-  ASSERT_TRUE(eviction);
-  auto lookup = start(executor, transfers.coalesceLookup("key", [gate] {
-    return missAfter(gate);
-  }));
+  CO_ASSERT_TRUE(eviction);
+  auto lookup = start(executor, transfers.coalesceLookup(
+                                    "key", [gate] { return missAfter(gate); }));
   auto evictionWait = start(executor, transfers.waitForTransfer("key"));
   executor.drain();
   EXPECT_FALSE(evictionWait.isReady());
 
   eviction.reset();
   executor.drain();
-  ASSERT_TRUE(evictionWait.isReady());
+  CO_ASSERT_TRUE(evictionWait.isReady());
   std::move(evictionWait).get();
   EXPECT_FALSE(lookup.isReady());
   auto promotion = transfers.tryAcquireTransferToken("key");
-  ASSERT_TRUE(promotion);
+  CO_ASSERT_TRUE(promotion);
   auto joined = transfers.coalesceLookup("key", unexpectedLookup);
   promotion.reset();
   executor.drain();
@@ -371,19 +371,18 @@ TEST(InFlightLookupsTest, LookupSurvivesEvictionAndPromotion) {
 
   gate->post();
   executor.drain();
-  ASSERT_TRUE(lookup.isReady());
-  EXPECT_EQ(std::move(lookup).get(), blockingWait(std::move(joined)));
+  CO_ASSERT_TRUE(lookup.isReady());
+  EXPECT_EQ(std::move(lookup).get(), (co_await std::move(joined)));
 }
 
-TEST(InFlightLookupsTest, PendingAndHeldMutationPreserveLookup) {
+CO_TEST(InFlightLookupsTest, PendingAndHeldMutationPreserveLookup) {
   folly::ManualExecutor executor;
   InFlightTransfers transfers;
   const auto gate = std::make_shared<folly::coro::Baton>();
   auto transfer = transfers.tryAcquireTransferToken("key");
-  ASSERT_TRUE(transfer);
-  auto lookup = start(executor, transfers.coalesceLookup("key", [gate] {
-    return missAfter(gate);
-  }));
+  CO_ASSERT_TRUE(transfer);
+  auto lookup = start(executor, transfers.coalesceLookup(
+                                    "key", [gate] { return missAfter(gate); }));
   auto mutation =
       start(executor,
             transfers.lockForOperation(
@@ -394,7 +393,7 @@ TEST(InFlightLookupsTest, PendingAndHeldMutationPreserveLookup) {
 
   transfer.reset();
   executor.drain();
-  ASSERT_TRUE(mutation.isReady());
+  CO_ASSERT_TRUE(mutation.isReady());
   auto guard = std::move(mutation).get();
   EXPECT_FALSE(lookup.isReady());
   auto heldJoin = transfers.coalesceLookup("key", unexpectedLookup);
@@ -402,12 +401,12 @@ TEST(InFlightLookupsTest, PendingAndHeldMutationPreserveLookup) {
 
   gate->post();
   executor.drain();
-  ASSERT_TRUE(lookup.isReady());
+  CO_ASSERT_TRUE(lookup.isReady());
   const auto result = std::move(lookup).get();
-  EXPECT_EQ(result, blockingWait(std::move(pendingJoin)));
-  EXPECT_EQ(result, blockingWait(std::move(heldJoin)));
+  EXPECT_EQ(result, (co_await std::move(pendingJoin)));
+  EXPECT_EQ(result, (co_await std::move(heldJoin)));
   EXPECT_FALSE(transfers.tryAcquireTransferToken("key"));
-  const auto independent = blockingWait(transfers.coalesceLookup(
+  const auto independent = (co_await transfers.coalesceLookup(
       "key", []() -> Task<LookupResult> { co_return std::nullopt; }));
   expectMiss(independent);
   EXPECT_NE(result, independent);
@@ -423,25 +422,25 @@ TEST(InFlightLookupsTest, IgnoresCancellationAfterSuspension) {
   expectCancellationIgnored(false);
 }
 
-TEST(InFlightLookupsTest, SharedHitPinsRemovedItemForLateAwait) {
+CO_TEST(InFlightLookupsTest, SharedHitPinsRemovedItemForLateAwait) {
   test::RAMCacheFactory factory;
   auto component = factory.create();
-  ASSERT_NE(component, nullptr);
+  CO_ASSERT_NE(component, nullptr);
   const std::string key = "key";
   constexpr std::string_view value = "pinned value";
   constexpr uint32_t valueSize{value.size()};
   {
-    auto allocated = blockingWait(component->allocate(
+    auto allocated = (co_await component->allocate(
         key, valueSize, facebook::cachelib::util::getCurrentTimeSec(), 0));
-    ASSERT_TRUE(allocated.hasValue());
+    CO_ASSERT_TRUE(allocated.hasValue());
     auto descriptor = std::move(allocated).value();
     std::memcpy(descriptor.mutableData(), value.data(), value.size());
-    ASSERT_TRUE(blockingWait(component->insert(std::move(descriptor).release()))
-                    .hasValue());
-    auto found = blockingWait(component->find(key));
-    ASSERT_TRUE(found.hasValue());
-    ASSERT_TRUE(found.value());
-    ASSERT_TRUE(found.value()->isHandleBacked());
+    CO_ASSERT_TRUE((co_await component->insert(std::move(descriptor).release()))
+                       .hasValue());
+    auto found = (co_await component->find(key));
+    CO_ASSERT_TRUE(found.hasValue());
+    CO_ASSERT_TRUE(found.value());
+    CO_ASSERT_TRUE(found.value()->isHandleBacked());
 
     SharedLookupResult retained;
     {
@@ -454,22 +453,22 @@ TEST(InFlightLookupsTest, SharedHitPinsRemovedItemForLateAwait) {
           });
       auto late = transfers.coalesceLookup(key, unexpectedLookup);
       // Keep only the unawaited task alive across removal.
-      auto result = blockingWait(std::move(first));
+      auto result = (co_await std::move(first));
       std::weak_ptr identity = result;
       result.reset();
-      auto removed = blockingWait(component->remove(key));
-      ASSERT_TRUE(removed.hasValue());
+      auto removed = (co_await component->remove(key));
+      CO_ASSERT_TRUE(removed.hasValue());
       EXPECT_TRUE(removed.value());
-      auto missing = blockingWait(component->find(key));
-      ASSERT_TRUE(missing.hasValue());
+      auto missing = (co_await component->find(key));
+      CO_ASSERT_TRUE(missing.hasValue());
       EXPECT_FALSE(missing.value());
 
-      retained = blockingWait(std::move(late));
+      retained = (co_await std::move(late));
       EXPECT_EQ(retained, identity.lock());
     }
-    ASSERT_NE(retained, nullptr);
-    ASSERT_TRUE(retained->hasValue());
-    ASSERT_TRUE(retained->value());
+    CO_ASSERT_NE(retained, nullptr);
+    CO_ASSERT_TRUE(retained->hasValue());
+    CO_ASSERT_TRUE(retained->value());
     const auto& handle = *retained->value();
     EXPECT_EQ(handle->getKey().str(), key);
     EXPECT_EQ(std::string_view(static_cast<const char*>(handle->getMemory()),
@@ -477,4 +476,254 @@ TEST(InFlightLookupsTest, SharedHitPinsRemovedItemForLateAwait) {
               value);
   }
   EXPECT_TRUE(component->shutdown().hasValue());
+}
+
+namespace {
+
+folly::coro::Task<UnitResult> insertLookupTestValue(
+    CacheComponent& component,
+    const std::string& key,
+    const std::string& value,
+    uint32_t creationTime = facebook::cachelib::util::getCurrentTimeSec(),
+    uint32_t ttlSecs = 0) {
+  auto allocated = co_await component.allocate(
+      key, static_cast<uint32_t>(value.size()), creationTime, ttlSecs);
+  if (allocated.hasError()) {
+    co_return folly::makeUnexpected(std::move(allocated).error());
+  }
+  auto descriptor = std::move(allocated).value();
+  std::memcpy(descriptor.mutableData(), value.data(), value.size());
+  co_return co_await component.insert(std::move(descriptor).release());
+}
+
+template <typename Factory>
+class ReadHandleCloneComponentTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    component_ = factory_.create();
+    ASSERT_NE(component_, nullptr);
+  }
+
+  void TearDown() override { EXPECT_TRUE(component_->shutdown().hasValue()); }
+
+  Factory factory_;
+  std::unique_ptr<CacheComponent> component_;
+};
+
+using CloneFactories = ::testing::Types<test::RAMCacheFactory,
+                                        test::FlashCacheFactory,
+                                        test::ConsistentFlashCacheFactory>;
+TYPED_TEST_SUITE(ReadHandleCloneComponentTest, CloneFactories);
+
+std::string readLookupTestValue(const ReadHandle& handle) {
+  return {static_cast<const char*>(handle->getMemory()),
+          handle->getMemorySize()};
+}
+
+} // namespace
+
+CO_TYPED_TEST(ReadHandleCloneComponentTest,
+              ClonedSharedHitOutlivesLookupAndReplacement) {
+  auto& component = *this->component_;
+  const std::string key = "key";
+  const std::string value = "original value";
+  const std::string replacementValue = "replacement value";
+  const auto creationTime = facebook::cachelib::util::getCurrentTimeSec();
+  constexpr uint32_t ttlSecs = 3600;
+  CO_ASSERT_TRUE((co_await insertLookupTestValue(component, key, value,
+                                                 creationTime, ttlSecs))
+                     .hasValue());
+
+  std::array<std::optional<ReadHandle>, 2> clones;
+  {
+    InFlightTransfers transfers;
+    auto found = co_await component.find(key);
+    CO_ASSERT_TRUE(found.hasValue());
+    CO_ASSERT_TRUE(found.value());
+    CO_ASSERT_TRUE(found.value()->isHandleBacked());
+    auto first = transfers.coalesceLookup(
+        key,
+        [handle = std::move(*found.value()).release()]() mutable
+            -> Task<LookupResult> {
+          co_return std::optional{std::move(handle)};
+        });
+    auto second = transfers.coalesceLookup(key, unexpectedLookup);
+
+    auto firstResult = co_await std::move(first);
+    CO_ASSERT_NE(firstResult, nullptr);
+    CO_ASSERT_TRUE(firstResult->hasValue());
+    CO_ASSERT_TRUE(firstResult->value());
+    auto firstClone = firstResult->value()->clone();
+    CO_ASSERT_TRUE(firstClone.hasValue());
+    clones[0].emplace(std::move(firstClone).value());
+    if constexpr (std::is_same_v<TypeParam, test::RAMCacheFactory>) {
+      EXPECT_EQ(clones[0]->get(), firstResult->value()->get());
+    } else {
+      EXPECT_NE(clones[0]->get(), firstResult->value()->get());
+    }
+
+    auto removed = co_await component.remove(key);
+    CO_ASSERT_TRUE(removed.hasValue());
+    EXPECT_TRUE(removed.value());
+    CO_ASSERT_TRUE(
+        (co_await insertLookupTestValue(component, key, replacementValue))
+            .hasValue());
+    auto replacement = co_await component.find(key);
+    CO_ASSERT_TRUE(replacement.hasValue());
+    CO_ASSERT_TRUE(replacement.value());
+    auto replacementHandle = std::move(*replacement.value()).release();
+    EXPECT_NE(replacementHandle.get(), clones[0]->get());
+    EXPECT_EQ(readLookupTestValue(replacementHandle), replacementValue);
+
+    auto secondResult = co_await std::move(second);
+    EXPECT_EQ(firstResult, secondResult);
+    auto secondClone = secondResult->value()->clone();
+    CO_ASSERT_TRUE(secondClone.hasValue());
+    clones[1].emplace(std::move(secondClone).value());
+    if constexpr (std::is_same_v<TypeParam, test::RAMCacheFactory>) {
+      EXPECT_EQ(clones[0]->get(), clones[1]->get());
+    } else {
+      EXPECT_NE(clones[0]->get(), clones[1]->get());
+    }
+  }
+
+  for (const auto& clone : clones) {
+    CO_ASSERT_TRUE(clone);
+    EXPECT_EQ((*clone)->getKey().str(), key);
+    EXPECT_EQ(readLookupTestValue(*clone), value);
+    EXPECT_EQ((*clone)->getCreationTime(), creationTime);
+    EXPECT_EQ((*clone)->getExpiryTime(), creationTime + ttlSecs);
+  }
+  clones[0].reset();
+  EXPECT_EQ(readLookupTestValue(*clones[1]), value);
+  clones[1].reset();
+}
+
+CO_TYPED_TEST(ReadHandleCloneComponentTest,
+              ClonesOutliveMovedSourceAndReleaseIndependently) {
+  auto& component = *this->component_;
+  for (size_t firstReleased : {0u, 1u}) {
+    const std::string key = "independent_release";
+    const std::string value = "clone value";
+    CO_ASSERT_TRUE(
+        (co_await insertLookupTestValue(component, key, value)).hasValue());
+    std::array<std::optional<ReadHandle>, 2> clones;
+    {
+      auto found = co_await component.find(key);
+      CO_ASSERT_TRUE(found.hasValue());
+      CO_ASSERT_TRUE(found.value());
+      auto source = std::move(*found.value()).release();
+      auto firstClone = source.clone();
+      CO_ASSERT_TRUE(firstClone.hasValue());
+      clones[0].emplace(std::move(firstClone).value());
+      auto moved = std::move(source);
+      // NOLINTNEXTLINE(bugprone-use-after-move)
+      auto movedFromClone = source.clone();
+      CO_ASSERT_TRUE(movedFromClone.hasError());
+      EXPECT_EQ(movedFromClone.error().code_, Error::Code::INVALID_ARGUMENTS);
+      EXPECT_EQ(readLookupTestValue(moved), value);
+      auto secondClone = moved.clone();
+      CO_ASSERT_TRUE(secondClone.hasValue());
+      clones[1].emplace(std::move(secondClone).value());
+    }
+    EXPECT_EQ(readLookupTestValue(*clones[0]), value);
+    EXPECT_EQ(readLookupTestValue(*clones[1]), value);
+    clones[firstReleased].reset();
+    auto& retained = clones[1 - firstReleased];
+    EXPECT_EQ(readLookupTestValue(*retained), value);
+    EXPECT_TRUE((co_await component.remove(std::move(*retained))).hasValue());
+    retained.reset();
+    auto missing = co_await component.find(key);
+    CO_ASSERT_TRUE(missing.hasValue());
+    EXPECT_FALSE(missing.value());
+  }
+}
+
+CO_TYPED_TEST(ReadHandleCloneComponentTest, EmptyClonePreservesKeyAndMetadata) {
+  auto& component = *this->component_;
+  const std::string key = "empty_clone";
+  const auto creationTime = facebook::cachelib::util::getCurrentTimeSec();
+  constexpr uint32_t ttlSecs = 3600;
+  CO_ASSERT_TRUE((co_await insertLookupTestValue(component, key, "",
+                                                 creationTime, ttlSecs))
+                     .hasValue());
+  std::optional<ReadHandle> retained;
+  {
+    auto found = co_await component.find(key);
+    CO_ASSERT_TRUE(found.hasValue());
+    CO_ASSERT_TRUE(found.value());
+    const auto source = std::move(*found.value()).release();
+    auto clone = source.clone();
+    CO_ASSERT_TRUE(clone.hasValue());
+    retained.emplace(std::move(clone).value());
+  }
+  CO_ASSERT_TRUE(*retained);
+  EXPECT_EQ((*retained)->getMemorySize(), 0);
+  EXPECT_EQ((*retained)->getKey().str(), key);
+  EXPECT_EQ((*retained)->getCreationTime(), creationTime);
+  EXPECT_EQ((*retained)->getExpiryTime(), creationTime + ttlSecs);
+  retained.reset();
+}
+
+CO_TYPED_TEST(ReadHandleCloneComponentTest, ConcurrentClonesPreserveSource) {
+  auto& component = *this->component_;
+  const std::string key = "concurrent_clones";
+  const std::string value(256, 'v');
+  constexpr size_t iterations = 64;
+  CO_ASSERT_TRUE(
+      (co_await insertLookupTestValue(component, key, value)).hasValue());
+  {
+    auto found = co_await component.find(key);
+    CO_ASSERT_TRUE(found.hasValue());
+    CO_ASSERT_TRUE(found.value());
+    const auto source = std::move(*found.value()).release();
+    const auto lifecycleCount = [&] {
+      if constexpr (std::is_same_v<TypeParam, test::RAMCacheFactory>) {
+        return static_cast<RAMCacheComponent&>(component)
+            .get()
+            .getNumActiveHandles();
+      } else {
+        return component.getStats().release_.throughput_.calls_;
+      }
+    };
+    const auto countBefore = lifecycleCount();
+    struct WorkerResult {
+      size_t completed{0};
+      bool valid{true};
+    };
+    std::array<WorkerResult, 4> results{};
+    std::array<std::thread, 4> threads;
+    std::promise<void> start;
+    auto ready = start.get_future().share();
+    for (size_t worker = 0; worker < threads.size(); ++worker) {
+      threads[worker] = std::thread([&, worker] {
+        ready.wait();
+        for (size_t iteration = 0; iteration < iterations; ++iteration) {
+          auto clone = source.clone();
+          if (clone.hasError() || !clone.value()) {
+            results[worker].valid = false;
+            return;
+          }
+          results[worker].valid &= clone.value()->getKey().str() == key &&
+                                   readLookupTestValue(clone.value()) == value;
+          ++results[worker].completed;
+        }
+      });
+    }
+    start.set_value();
+    for (auto& thread : threads) {
+      thread.join();
+    }
+    for (const auto& result : results) {
+      EXPECT_EQ(result.completed, iterations);
+      EXPECT_TRUE(result.valid);
+    }
+    EXPECT_EQ(readLookupTestValue(source), value);
+    if constexpr (std::is_same_v<TypeParam, test::RAMCacheFactory>) {
+      EXPECT_EQ(lifecycleCount(), countBefore);
+    } else {
+      EXPECT_EQ(lifecycleCount(), countBefore + threads.size() * iterations);
+    }
+  }
+  EXPECT_TRUE((co_await component.remove(key)).hasValue());
 }

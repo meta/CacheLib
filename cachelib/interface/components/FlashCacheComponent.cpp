@@ -16,6 +16,8 @@
 
 #include "cachelib/interface/components/FlashCacheComponent.h"
 
+#include <new>
+
 #include "cachelib/common/Time.h"
 
 using namespace facebook::cachelib::navy;
@@ -67,7 +69,7 @@ class FlashCacheItem : public CacheItem {
   }
 
   // Constructor for find() and iterator() - owns the buffer from device read
-  explicit FlashCacheItem(Buffer&& buffer)
+  explicit FlashCacheItem(Buffer&& buffer) noexcept
       : tag_(0), size_(0), buffer_(std::move(buffer)) {}
 
   // FindToWrite constructor - uses MutableBufferView into region buffer for new
@@ -216,6 +218,15 @@ class FlashCacheItem : public CacheItem {
         alloc_(std::get<3>(allocation),
                std::move(std::get<0>(allocation)),
                std::move(std::get<2>(allocation))) {}
+
+  Result<CacheItem*> clone(CacheComponent& /* cache */,
+                           void* inlineBuf) const noexcept override {
+    try {
+      return new (inlineBuf) FlashCacheItem(Buffer(getBufferView()));
+    } catch (const std::bad_alloc& error) {
+      return makeError(Error::Code::ALLOCATE_FAILED, error.what());
+    }
+  }
 
   void move(void* dest) noexcept override {
     new (dest) FlashCacheItem(std::move(*this));

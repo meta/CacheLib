@@ -17,6 +17,13 @@
 #include <folly/coro/GtestHelpers.h>
 #include <gtest/gtest.h>
 
+#include <array>
+#include <future>
+#include <memory>
+#include <new>
+#include <optional>
+#include <thread>
+
 #include "cachelib/interface/CacheComponent.h"
 #include "cachelib/interface/tests/Utils.h"
 
@@ -66,6 +73,11 @@ class TestCacheItem : public CacheItem {
   std::vector<uint8_t> memory_;
   std::atomic_size_t refCount_;
   bool failIncRef_{false};
+
+  Result<CacheItem*> clone(CacheComponent& cache,
+                           void* /* inlineBuf */) const noexcept override {
+    return cloneRefCounted(cache);
+  }
 
   void move(void* /* dest */) noexcept override {
     XLOG(FATAL) << "Should not use TestCacheItem::move()";
@@ -227,6 +239,121 @@ class TestCacheComponent : public CacheComponent {
   }
 };
 
+struct InlineCloneTestState {
+  std::string key{"inline_key"};
+  std::string value{"inline_value"};
+  bool failClone{false};
+  size_t destroyedItems{0};
+};
+
+class InlineCloneTestItem final : public CacheItem {
+ public:
+  explicit InlineCloneTestItem(std::shared_ptr<InlineCloneTestState> state)
+      : state_(std::move(state)) {}
+  InlineCloneTestItem(InlineCloneTestItem&&) noexcept = default;
+  InlineCloneTestItem& operator=(InlineCloneTestItem&&) noexcept = delete;
+  ~InlineCloneTestItem() override {
+    if (state_) {
+      ++state_->destroyedItems;
+    }
+  }
+
+  uint32_t getCreationTime() const noexcept override { return 1000; }
+  uint32_t getExpiryTime() const noexcept override { return 1010; }
+  UnitResult incrementRefCount(CacheComponent&) noexcept override {
+    return folly::unit;
+  }
+  bool decrementRefCount(CacheComponent&) noexcept override { return true; }
+  Key getKey() const noexcept override { return state_->key; }
+  void* getMemory() const noexcept override {
+    return const_cast<char*>(state_->value.data());
+  }
+  uint32_t getMemorySize() const noexcept override {
+    return static_cast<uint32_t>(state_->value.size());
+  }
+  uint32_t getTotalSize() const noexcept override {
+    return static_cast<uint32_t>(sizeof(*this) + state_->key.size() +
+                                 state_->value.size());
+  }
+
+ private:
+  Result<CacheItem*> clone(CacheComponent&,
+                           void* inlineBuf) const noexcept override {
+    if (state_->failClone) {
+      return makeError(Error::Code::ALLOCATE_FAILED,
+                       "test: inline clone forced fail");
+    }
+    return new (inlineBuf) InlineCloneTestItem(state_);
+  }
+  void move(void* dest) noexcept override {
+    new (dest) InlineCloneTestItem(std::move(*this));
+    this->~InlineCloneTestItem();
+  }
+
+  std::shared_ptr<InlineCloneTestState> state_;
+};
+
+static_assert(sizeof(InlineCloneTestItem) <= Handle::kInlineBufSize);
+static_assert(alignof(InlineCloneTestItem) <= Handle::kInlineBufAlignment);
+
+class InlineCloneTestComponent : public TestCacheComponent {
+ public:
+  ReadHandle makeReadHandle(
+      const std::shared_ptr<InlineCloneTestState>& state) {
+    ReadHandle handle(*this, InlineItem);
+    new (getInlineBuf(handle)) InlineCloneTestItem(state);
+    return handle;
+  }
+
+  size_t releasedItems_{0};
+
+ private:
+  void release(CacheItem& item, bool) override {
+    ++releasedItems_;
+    item.~CacheItem();
+  }
+};
+
+TEST(InlineReadHandleCloneTest,
+     FailedClonePreservesSourceAndDoesNotReleaseStorage) {
+  InlineCloneTestComponent component;
+  auto state = std::make_shared<InlineCloneTestState>();
+  std::optional<ReadHandle> retained;
+  {
+    const auto source = component.makeReadHandle(state);
+    const auto* originalItem = source.get();
+    state->failClone = true;
+    auto failed = source.clone();
+    ASSERT_TRUE(failed.hasError());
+    EXPECT_EQ(failed.error().code_, Error::Code::ALLOCATE_FAILED);
+    EXPECT_EQ(failed.error().error_, "test: inline clone forced fail");
+    EXPECT_EQ(source.get(), originalItem);
+    EXPECT_EQ(source->getKey().str(), state->key);
+    EXPECT_EQ(std::string(static_cast<const char*>(source->getMemory()),
+                          source->getMemorySize()),
+              state->value);
+    EXPECT_EQ(component.releasedItems_, 0);
+    EXPECT_EQ(state->destroyedItems, 0);
+    EXPECT_EQ(state.use_count(), 2);
+
+    state->failClone = false;
+    auto cloned = source.clone();
+    ASSERT_TRUE(cloned.hasValue());
+    retained.emplace(std::move(cloned).value());
+    EXPECT_NE(retained->get(), source.get());
+    EXPECT_EQ(state.use_count(), 3);
+  }
+  EXPECT_EQ(component.releasedItems_, 1);
+  EXPECT_EQ(state->destroyedItems, 1);
+  EXPECT_EQ(std::string(static_cast<const char*>((*retained)->getMemory()),
+                        (*retained)->getMemorySize()),
+            state->value);
+  retained.reset();
+  EXPECT_EQ(component.releasedItems_, 2);
+  EXPECT_EQ(state->destroyedItems, 2);
+  EXPECT_EQ(state.use_count(), 1);
+}
+
 class InterfaceTest : public ::testing::Test {
  public:
   void TearDown() override {
@@ -323,6 +450,77 @@ TYPED_TEST(HandleTest, move) {
     this->checkItemFields(handle2);
   }
   this->template checkReleased<TypeParam>(item, /* removedFromCache */ false);
+}
+
+using ReadHandleCloneTest = HandleTest<ReadHandle>;
+
+TEST_F(ReadHandleCloneTest, CloneOutlivesOriginal) {
+  auto* item = makeItem<ReadHandle>();
+  std::optional<ReadHandle> clone;
+  {
+    const auto original = ASSERT_OK(tryCreateHandle<ReadHandle>(cache_, *item));
+    clone.emplace(ASSERT_OK(original.clone()));
+    EXPECT_EQ(clone->get(), original.get());
+    checkItemFields(original);
+  }
+  checkItemFields(*clone);
+  clone.reset();
+  checkReleased<ReadHandle>(item, /* removedFromCache */ false);
+}
+
+TEST_F(ReadHandleCloneTest, FailedClonePreservesOriginal) {
+  auto* item = makeItem<ReadHandle>();
+  {
+    const auto original = ASSERT_OK(tryCreateHandle<ReadHandle>(cache_, *item));
+    item->setFailIncRef(true);
+    auto result = original.clone();
+    ASSERT_TRUE(result.hasError());
+    EXPECT_EQ(result.error().code_, Error::Code::INC_REF_FAILED);
+    EXPECT_EQ(result.error().error_, "test: incRef forced fail");
+    checkItemFields(original);
+    item->setFailIncRef(false);
+    auto clone = ASSERT_OK(original.clone());
+    EXPECT_EQ(clone.get(), original.get());
+  }
+  checkReleased<ReadHandle>(item, /* removedFromCache */ false);
+}
+
+TEST_F(ReadHandleCloneTest, MovedFromCloneIsRejected) {
+  auto* item = makeItem<ReadHandle>();
+  {
+    auto original = ASSERT_OK(tryCreateHandle<ReadHandle>(cache_, *item));
+    auto moved = std::move(original);
+    // NOLINTNEXTLINE(bugprone-use-after-move)
+    EXPECT_ERROR(original.clone(), Error::Code::INVALID_ARGUMENTS);
+    checkItemFields(moved);
+  }
+  checkReleased<ReadHandle>(item, /* removedFromCache */ false);
+}
+
+TEST_F(ReadHandleCloneTest, ConcurrentClonesReleaseTheirReferences) {
+  auto* item = makeItem<ReadHandle>();
+  {
+    const auto original = ASSERT_OK(tryCreateHandle<ReadHandle>(cache_, *item));
+    std::promise<void> start;
+    auto ready = start.get_future().share();
+    std::array<std::thread, 4> threads;
+    for (auto& thread : threads) {
+      thread = std::thread([&] {
+        ready.wait();
+        for (size_t iteration = 0; iteration < 64; ++iteration) {
+          auto clone = original.clone();
+          ASSERT_TRUE(clone.hasValue());
+          EXPECT_EQ(clone->get(), original.get());
+        }
+      });
+    }
+    start.set_value();
+    for (auto& thread : threads) {
+      thread.join();
+    }
+    checkItemFields(original);
+  }
+  checkReleased<ReadHandle>(item, /* removedFromCache */ false);
 }
 
 CO_TEST_F(InterfaceTest, basic) {

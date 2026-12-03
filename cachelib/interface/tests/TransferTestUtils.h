@@ -54,6 +54,12 @@ class FakeCacheItem final : public CacheItem {
   }
 
  private:
+  Result<CacheItem*> clone(CacheComponent& /* cache */,
+                           void* /* inlineBuf */) const noexcept override {
+    return makeError(Error::Code::UNIMPLEMENTED,
+                     "cannot clone a borrowed test item");
+  }
+
   void move(void*) noexcept override { std::terminate(); }
 
   std::string key_;

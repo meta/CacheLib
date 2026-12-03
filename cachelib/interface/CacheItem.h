@@ -16,6 +16,10 @@
 
 #pragma once
 
+#include <folly/CPortability.h>
+
+#include <utility>
+
 #include "cachelib/allocator/KAllocation.h"
 #include "cachelib/interface/Result.h"
 
@@ -112,7 +116,29 @@ class CacheItem {
    */
   virtual uint32_t getTotalSize() const noexcept = 0;
 
+ protected:
+  FOLLY_ALWAYS_INLINE Result<CacheItem*> cloneRefCounted(
+      CacheComponent& cache) const noexcept {
+    auto* item = const_cast<CacheItem*>(this);
+    auto result = item->incrementRefCount(cache);
+    if (result.hasError()) {
+      return folly::makeUnexpected(std::move(result).error());
+    }
+    return item;
+  }
+
  private:
+  /**
+   * Acquire an independently owned read reference without consuming this item.
+   * Inline implementations construct the clone in inlineBuf; external items
+   * may return this item after acquiring a reference. Inline clones must fit
+   * Handle's inline buffer and return a CacheItem pointer equal to inlineBuf.
+   * On failure, inlineBuf must contain no live item. The returned item owns
+   * one read reference.
+   */
+  virtual Result<CacheItem*> clone(CacheComponent& cache,
+                                   void* inlineBuf) const noexcept = 0;
+
   /**
    * Move the cache item to a new location in memory. Only used when the item is
    * embedded in a Handle that a user is moving.
@@ -124,6 +150,7 @@ class CacheItem {
   virtual void move(void* dest) noexcept = 0;
 
   friend class Handle;
+  friend class ReadHandle;
 };
 
 } // namespace facebook::cachelib::interface

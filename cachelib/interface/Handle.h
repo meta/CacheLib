@@ -95,6 +95,10 @@ class Handle {
   Handle(Handle&& other) noexcept;
   Handle& operator=(Handle&& other) noexcept = delete;
 
+  FOLLY_ALWAYS_INLINE bool isInline() const noexcept {
+    return item_ == reinterpret_cast<const CacheItem*>(buf_);
+  }
+
   CacheComponent& cache_;
   CacheItem* item_;
 
@@ -181,6 +185,13 @@ class AllocatedHandle : public Handle {
 class ReadHandle : public Handle {
  public:
   ReadHandle(CacheComponent& cache, InlineItemTag) noexcept;
+
+  // Acquires independent ownership of the same item without consuming this
+  // handle or looking up its key. External items retain their allocation;
+  // inline items clone their owned read data. Moved-from handles return
+  // INVALID_ARGUMENTS; cloning errors propagate and leave the source usable.
+  // The component must outlive both handles.
+  Result<ReadHandle> clone() const;
 
   FOLLY_ALWAYS_INLINE const CacheItem* operator->() const noexcept {
     return item_;

@@ -69,6 +69,12 @@ class ReleaseTrackingCacheItem final : public CacheItem {
   std::vector<char> memory_;
   size_t& releaseCount_;
 
+  Result<CacheItem*> clone(CacheComponent& /* cache */,
+                           void* /* inlineBuf */) const noexcept override {
+    return makeError(Error::Code::UNIMPLEMENTED,
+                     "cannot clone a borrowed test item");
+  }
+
   void move(void* dest) noexcept override {
     new (dest) ReleaseTrackingCacheItem(static_cast<uint32_t>(memory_.size()),
                                         releaseCount_);

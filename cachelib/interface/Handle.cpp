@@ -32,7 +32,7 @@ Handle::Handle(CacheComponent& cache, bool inserted, InlineItemTag) noexcept
 
 Handle::Handle(Handle&& other) noexcept
     : cache_(other.cache_), inserted_(other.inserted_) {
-  if (other.item_ == reinterpret_cast<CacheItem*>(other.buf_)) {
+  if (other.isInline()) {
     other.item_->move(buf_);
     item_ = reinterpret_cast<CacheItem*>(buf_);
   } else {
@@ -78,5 +78,21 @@ ReadHandle::ReadHandle(CacheComponent& cache, CacheItem& item) noexcept
 
 ReadHandle::ReadHandle(CacheComponent& cache, InlineItemTag) noexcept
     : Handle(cache, /* inserted */ true, InlineItem) {}
+
+Result<ReadHandle> ReadHandle::clone() const {
+  if (!item_) {
+    return makeError(Error::Code::INVALID_ARGUMENTS,
+                     "cannot clone a moved-from read handle");
+  }
+  ReadHandle clone(cache_, InlineItem);
+  auto* inlineBuf = clone.item_;
+  clone.item_ = nullptr;
+  auto result = item_->clone(cache_, inlineBuf);
+  if (result.hasError()) {
+    return folly::makeUnexpected(std::move(result).error());
+  }
+  clone.item_ = result.value();
+  return clone;
+}
 
 } // namespace facebook::cachelib::interface

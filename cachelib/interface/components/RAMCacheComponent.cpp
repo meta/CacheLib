@@ -44,7 +44,7 @@ using LruCacheItem = cachelib::CacheItem<LruCacheTrait>;
  * TODO(rlyerly) remove this shim and have LruCacheItem directly implement
  * interface::CacheItem. This also lets us remove the adoptHandle() boilerplate.
  */
-class RAMCacheItem : public interface::CacheItem {
+class RAMCacheItem final : public interface::CacheItem {
  public:
   /**
    * Initialize a RAMCacheItem embedded in an already-allocated LruCacheItem.
@@ -116,6 +116,11 @@ class RAMCacheItem : public interface::CacheItem {
                 reinterpret_cast<std::byte*>(item)) {
     XDCHECK_GT(reinterpret_cast<uintptr_t>(this),
                reinterpret_cast<uintptr_t>(item));
+  }
+
+  Result<CacheItem*> clone(CacheComponent& cache,
+                           void* /* inlineBuf */) const noexcept override {
+    return cloneRefCounted(cache);
   }
 
   void move(void* /* dest */) noexcept override {
