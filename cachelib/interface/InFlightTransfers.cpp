@@ -19,7 +19,9 @@
 #include <folly/Utility.h>
 #include <folly/concurrency/ConcurrentHashMap.h>
 #include <folly/coro/Baton.h>
+#include <folly/coro/WithCancellation.h>
 
+#include <exception>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -89,9 +91,53 @@ struct InFlightTransfers::GetCtx {
   GetCtx(GetCtx&&) = delete;
   GetCtx& operator=(GetCtx&&) = delete;
 
+  static SharedLookupResult shareResult(
+      std::shared_ptr<GetCtx> context) noexcept {
+    const auto* result = &*context->result;
+    return {std::move(context), result};
+  }
+
   std::shared_ptr<Entry> entry;
   std::optional<LookupResult> result{std::in_place, std::nullopt};
   folly::coro::Baton finished_;
+};
+
+class InFlightTransfers::LookupOwner {
+ public:
+  explicit LookupOwner(std::shared_ptr<GetCtx> context) noexcept
+      : context_(std::move(context)) {}
+  ~LookupOwner() {
+    if (context_) {
+      finish(context_);
+    }
+  }
+  LookupOwner(const LookupOwner&) = delete;
+  LookupOwner& operator=(const LookupOwner&) = delete;
+  LookupOwner(LookupOwner&&) noexcept = default;
+  LookupOwner& operator=(LookupOwner&&) = delete;
+
+  SharedLookupResult complete(LookupResult result) noexcept {
+    static_assert(std::is_nothrow_move_constructible_v<LookupResult>);
+    auto context = std::move(context_);
+    context->result.emplace(std::move(result));
+    finish(context);
+    return GetCtx::shareResult(std::move(context));
+  }
+
+ private:
+  static void finish(const std::shared_ptr<GetCtx>& context) noexcept {
+    auto& entry = *context->entry;
+    {
+      std::lock_guard lock{entry.mutex};
+      if (!entry.lookup.owner_before(context) &&
+          !context.owner_before(entry.lookup)) {
+        entry.lookup.reset();
+      }
+    }
+    context->finished_.post();
+  }
+
+  std::shared_ptr<GetCtx> context_;
 };
 
 InFlightTransfers::InFlightTransfers() : state_(std::make_shared<State>()) {}
@@ -116,78 +162,63 @@ std::shared_ptr<InFlightTransfers::Entry> InFlightTransfers::getOrCreateEntry(
   return existing ? std::move(existing) : std::move(entry);
 }
 
-InFlightTransfers::LookupWaiter::LookupWaiter(
-    std::shared_ptr<GetCtx> context) noexcept
-    : context_(std::move(context)) {}
-
-folly::coro::Task<InFlightTransfers::SharedLookupResult>
-InFlightTransfers::LookupWaiter::wait() const {
-  return waitForLookup(context_);
-}
-
 folly::coro::Task<InFlightTransfers::SharedLookupResult>
 InFlightTransfers::waitForLookup(std::shared_ptr<GetCtx> context) {
   co_await context->finished_;
-  co_return SharedLookupResult{context, &*context->result};
+  co_return GetCtx::shareResult(std::move(context));
 }
 
-InFlightTransfers::LookupOwner::LookupOwner(
-    std::shared_ptr<GetCtx> context) noexcept
-    : context_(std::move(context)) {}
-
-InFlightTransfers::LookupOwner::~LookupOwner() { finish(); }
-
-InFlightTransfers::LookupOwner& InFlightTransfers::LookupOwner::operator=(
-    LookupOwner&& other) noexcept {
-  if (this == &other) {
-    return *this;
+namespace {
+InFlightTransfers::LookupResult lookupFailure(const char* message) noexcept {
+  try {
+    return makeError(Error::Code::FIND_FAILED, message);
+  } catch (...) {
+    // A failure to allocate the diagnostic must not prevent publication.
+    return makeError(Error::Code::FIND_FAILED, {});
   }
-  LookupOwner previous{std::move(*this)};
-  context_ = std::move(other.context_);
-  return *this;
+}
+} // namespace
+
+folly::coro::Task<InFlightTransfers::SharedLookupResult>
+InFlightTransfers::runLookup(LookupOwner owner, LookupFunction lookup) {
+  if (!lookup) {
+    co_return owner.complete(lookupFailure("lookup factory is empty"));
+  }
+  // Own the callable in this frame through the await: the child coroutine may
+  // refer to the callable's captures.
+  try {
+    co_return owner.complete(co_await lookup());
+  } catch (const std::exception& ex) {
+    co_return owner.complete(lookupFailure(ex.what()));
+  } catch (...) {
+    co_return owner.complete(
+        lookupFailure("lookup threw an unknown exception"));
+  }
 }
 
-bool InFlightTransfers::LookupOwner::complete(LookupResult result) noexcept {
-  static_assert(std::is_nothrow_move_constructible_v<LookupResult>);
-  if (!context_) {
-    return false;
-  }
-  context_->result.emplace(std::move(result));
-  finish();
-  return true;
-}
-
-void InFlightTransfers::LookupOwner::finish() noexcept {
-  auto context = std::move(context_);
-  if (!context) {
-    return;
-  }
-  auto& entry = *context->entry;
-  {
-    std::lock_guard lock{entry.mutex};
-    if (!entry.lookup.owner_before(context) &&
-        !context.owner_before(entry.lookup)) {
-      entry.lookup.reset();
-    }
-  }
-  context->finished_.post();
-}
-
-InFlightTransfers::LookupRegistration InFlightTransfers::joinOrCreateLookup(
-    Key key) {
+folly::coro::Task<InFlightTransfers::SharedLookupResult>
+InFlightTransfers::coalesceLookup(Key key, LookupFunction lookup) {
   auto entry = getOrCreateEntry(state_, std::string{key.data(), key.size()});
   std::shared_ptr<GetCtx> context;
-  std::optional<LookupOwner> owner;
+  bool first = false;
   {
     std::lock_guard lock{entry->mutex};
     context = entry->lookup.lock();
     if (!context) {
       context = std::make_shared<GetCtx>(entry);
-      owner.emplace(LookupOwner{context});
       entry->lookup = context;
+      first = true;
     }
   }
-  return {LookupWaiter{std::move(context)}, std::move(owner)};
+  // Neither path inherits the awaiting caller's cancellation token.
+  if (first) {
+    return folly::coro::co_withCancellation(
+        folly::CancellationToken{},
+        runLookup(LookupOwner{std::move(context)}, std::move(lookup)));
+  }
+  lookup = nullptr;
+  return folly::coro::co_withCancellation(folly::CancellationToken{},
+                                          waitForLookup(std::move(context)));
 }
 
 InFlightTransfers::RegistrationGuard::RegistrationGuard(

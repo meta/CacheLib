@@ -17,6 +17,7 @@
 #pragma once
 
 #include <folly/CancellationToken.h>
+#include <folly/Function.h>
 #include <folly/coro/Task.h>
 
 #include <memory>
@@ -41,6 +42,7 @@ class InFlightTransfers {
  private:
   struct Entry;
   struct GetCtx;
+  class LookupOwner;
   struct Registration;
   struct State;
 
@@ -97,56 +99,7 @@ class InFlightTransfers {
   using LookupResult = Result<std::optional<ReadHandle>>;
   using SharedLookupResult = std::shared_ptr<const LookupResult>;
 
-  class LookupWaiter {
-   public:
-    ~LookupWaiter() = default;
-    LookupWaiter(const LookupWaiter&) = default;
-    LookupWaiter& operator=(const LookupWaiter&) = default;
-    LookupWaiter(LookupWaiter&&) noexcept = default;
-    LookupWaiter& operator=(LookupWaiter&&) noexcept = default;
-
-    // Waits for this lookup to finish with a shared hit, miss, or error.
-    // Caller cancellation does not stop the wait. The returned task can outlive
-    // the waiter and registry, and retaining a hit result keeps the item
-    // pinned. Do not call on a moved-from waiter.
-    folly::coro::Task<SharedLookupResult> wait() const;
-
-   private:
-    friend InFlightTransfers;
-    explicit LookupWaiter(std::shared_ptr<GetCtx> context) noexcept;
-
-    std::shared_ptr<GetCtx> context_;
-  };
-
-  class LookupOwner {
-   public:
-    LookupOwner() = default;
-    ~LookupOwner();
-    LookupOwner(const LookupOwner&) = delete;
-    LookupOwner& operator=(const LookupOwner&) = delete;
-    LookupOwner(LookupOwner&&) noexcept = default;
-    LookupOwner& operator=(LookupOwner&& other) noexcept;
-
-    // Publishes a hit, miss, or error to all waiters and lets a new lookup
-    // start for this key. Returns false if this owner is empty, moved from,
-    // or already completed.
-    // A hit must contain an ingress handle for this key. Its component must
-    // outlive every waiter, task, and shared result retaining that handle.
-    // Destruction or replacement of an unfinished owner completes with a miss.
-    bool complete(LookupResult result) noexcept;
-
-   private:
-    friend InFlightTransfers;
-    explicit LookupOwner(std::shared_ptr<GetCtx> context) noexcept;
-    void finish() noexcept;
-
-    std::shared_ptr<GetCtx> context_;
-  };
-
-  struct LookupRegistration {
-    LookupWaiter waiter;
-    std::optional<LookupOwner> owner;
-  };
+  using LookupFunction = folly::Function<folly::coro::Task<LookupResult>()>;
 
   InFlightTransfers();
   ~InFlightTransfers() = default;
@@ -155,13 +108,26 @@ class InFlightTransfers {
   InFlightTransfers(InFlightTransfers&&) = delete;
   InFlightTransfers& operator=(InFlightTransfers&&) = delete;
 
-  // Joins or creates the lookup synchronously. Only its first caller receives
-  // an owner; all waiters observe the same shared result. Completing the owner
-  // unregisters the lookup before waking waiters, allowing a new lookup to
-  // start. Registration does not reserve the key or validate cache state:
-  // callers must coordinate publication and mutations. Transfers complete
-  // independently.
-  LookupRegistration joinOrCreateLookup(Key key);
+  // Snapshots the key and joins or registers a lookup synchronously. Await the
+  // returned task for the shared hit, miss, or error. Only the first call's
+  // factory runs, when its task is awaited, outside registry locks. Other
+  // factories are discarded before this call returns. A thrown exception or
+  // an empty first factory produces a shared FIND_FAILED error.
+  //
+  // Caller cancellation is ignored both while running the lookup and while
+  // waiting for it. Dropping the first task without starting it completes the
+  // lookup with a miss. Completion allows a new lookup to start before waking
+  // existing callers. Do not recursively await a lookup of the same key from
+  // the factory or its task: that lookup would wait for itself.
+  //
+  // The task can outlive the registry and key storage. The factory is retained
+  // until its work ends; anything it borrows must remain alive until then. A
+  // hit must contain an ingress ReadHandle for this key. It pins the item as
+  // long as a task or result retains it; the component must outlive them.
+  // This does not reserve the key or validate cache state. Callers must
+  // coordinate publication and mutations; transfers complete independently.
+  folly::coro::Task<SharedLookupResult> coalesceLookup(Key key,
+                                                       LookupFunction lookup);
 
   // Returns nullopt while a transfer is registered or a key operation guard is
   // pending or held for this key. Destroying the owning token releases the
@@ -215,6 +181,8 @@ class InFlightTransfers {
   static folly::coro::Task<KeyOperationGuard> lockForOperationImpl(
       std::shared_ptr<State> state, std::string key, TransferPolicy policy);
 
+  static folly::coro::Task<SharedLookupResult> runLookup(LookupOwner owner,
+                                                         LookupFunction lookup);
   static folly::coro::Task<SharedLookupResult> waitForLookup(
       std::shared_ptr<GetCtx> context);
 
