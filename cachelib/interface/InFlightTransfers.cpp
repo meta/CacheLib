@@ -374,7 +374,10 @@ InFlightTransfers::RegistrationGuard::~RegistrationGuard() {
     }
     ++entry.version;
   }
-  // Keep the baton alive across inline waiter resumption, outside locks.
+  // Signal completion; post() may immediately resume waiters on this thread.
+  // Post after releasing the entry mutex. Otherwise, a resumed waiter
+  // could re-enter InFlightTransfers and try to acquire the same lock,
+  // deadlocking because this thread cannot release it until post() returns.
   node->finished_.post();
 }
 
