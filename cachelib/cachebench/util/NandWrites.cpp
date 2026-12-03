@@ -156,13 +156,14 @@ std::optional<uint64_t> getBytesWritten(
 
   // On negative reqFieldNum we count from right to left.
   if (reqFieldNum < 0) {
-    auto index = fields.size() + reqFieldNum;
-    if (index < 0) {
+    const auto fromRight =
+        static_cast<size_t>(-static_cast<int64_t>(reqFieldNum));
+    if (fromRight > fields.size()) {
       XLOG(ERR) << "Unexpected number of fields in line! Got " << fields.size()
-                << " fields, but expected at least " << reqFieldNum * -1 << ".";
+                << " fields, but expected at least " << fromRight << ".";
       return std::nullopt;
     }
-    fieldNum = index;
+    fieldNum = fields.size() - fromRight;
   } else {
     fieldNum = reqFieldNum;
   }

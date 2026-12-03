@@ -41,11 +41,6 @@ OnlineGenerator::OnlineGenerator(const StressorConfig& config)
     workloadDist_.emplace_back(c);
   }
 
-  if (config_.numKeys > std::numeric_limits<uint64_t>::max()) {
-    throw std::invalid_argument(
-        fmt::format("Too many keys specified: {}. Maximum allowed is 2**64.",
-                    config_.numKeys));
-  }
   generateFirstKeyIndexForPool();
   generateKeyLengths();
   generateSizes();
