@@ -6174,7 +6174,7 @@ class BaseAllocatorTest : public AllocatorTest<AllocatorT> {
     auto keys = alloc.getEvictionCandidateKeys(pid, cid, 10, 10);
     std::sort(keys.begin(), keys.end());
     auto expectedWithParent = expected;
-    expectedWithParent.push_back("parent");
+    expectedWithParent.emplace_back("parent");
     EXPECT_EQ(expectedWithParent, keys);
     auto unchainedKeys = alloc.getEvictionCandidateKeys(
         pid, cid, 10, 10, false /* includeChainedParents */);
