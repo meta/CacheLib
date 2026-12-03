@@ -15,6 +15,7 @@
  */
 
 #include <folly/CancellationToken.h>
+#include <folly/Function.h>
 #include <folly/coro/Baton.h>
 #include <folly/coro/CurrentExecutor.h>
 #include <folly/coro/GtestHelpers.h>
@@ -726,4 +727,581 @@ CO_TYPED_TEST(ReadHandleCloneComponentTest, ConcurrentClonesPreserveSource) {
     }
   }
   EXPECT_TRUE((co_await component.remove(key)).hasValue());
+}
+
+namespace {
+using LookupScan = InFlightTransfers::LookupScan;
+using LookupOutcome = InFlightTransfers::LookupOutcome;
+
+Task<LookupOutcome> unexpectedScan(const LookupScan&) {
+  ADD_FAILURE() << "An unused tier scan ran";
+  co_return LookupOutcome{std::nullopt};
+}
+} // namespace
+
+TEST(InFlightLookupsTest, CompletedTransferInvalidatesTierScan) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  folly::coro::Baton resume;
+  int attempts = 0;
+  auto first = start(
+      executor, transfers.coalesceLookup(
+                    "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+                      if (++attempts == 1) {
+                        co_await resume;
+                        EXPECT_FALSE(scan.isCurrent());
+                        EXPECT_EQ(scan.tryAcquirePromotionToken(), nullptr);
+                        co_return LookupOutcome{
+                            makeError(Error::Code::FIND_FAILED, "stale")};
+                      }
+                      co_return LookupOutcome{std::nullopt};
+                    }));
+  auto follower =
+      start(executor, transfers.coalesceLookup("key", unexpectedScan));
+  executor.drain();
+  ASSERT_EQ(attempts, 1);
+  {
+    auto token = transfers.tryAcquireTransferToken("key");
+    ASSERT_TRUE(token);
+  }
+  resume.post();
+  executor.drain();
+  ASSERT_EQ(attempts, 2);
+  ASSERT_TRUE(first.isReady());
+  ASSERT_TRUE(follower.isReady());
+  const auto result = std::move(first).get();
+  expectMiss(result);
+  EXPECT_EQ(result, std::move(follower).get());
+}
+
+TEST(InFlightLookupsTest, QueuedGuardsPreserveTransferPublication) {
+  for (bool cancel : {false, true}) {
+    SCOPED_TRACE(cancel);
+    InFlightTransfers transfers;
+    folly::ManualExecutor executor;
+    folly::coro::Baton publish;
+    auto lookup = start(
+        executor,
+        transfers.coalesceLookup(
+            "key", [&publish](const LookupScan& scan) -> Task<LookupOutcome> {
+              const auto* token = scan.tryAcquirePromotionToken();
+              EXPECT_NE(token, nullptr);
+              EXPECT_TRUE(scan.isCurrent());
+              EXPECT_EQ(scan.tryAcquirePromotionToken(), nullptr);
+              co_await publish;
+              EXPECT_TRUE(scan.isCurrent());
+              EXPECT_TRUE(token && token->tryStartPublication());
+              co_return LookupOutcome{
+                  makeError(Error::Code::FIND_FAILED, "authorized")};
+            }));
+    executor.drain();
+    auto first =
+        start(executor, transfers.lockForOperation(
+                            "key", InFlightTransfers::TransferPolicy::Wait));
+    auto second = start(
+        executor,
+        transfers.lockForOperation(
+            "key", cancel ? InFlightTransfers::TransferPolicy::CancelAndWait
+                          : InFlightTransfers::TransferPolicy::Wait));
+    executor.drain();
+    EXPECT_FALSE(first.isReady());
+    EXPECT_FALSE(second.isReady());
+    publish.post();
+    executor.drain();
+    ASSERT_TRUE(lookup.isReady());
+    const auto result = std::move(lookup).get();
+    ASSERT_TRUE(result->hasError());
+    EXPECT_EQ(result->error().error_, "authorized");
+    ASSERT_TRUE(first.isReady());
+    EXPECT_FALSE(second.isReady());
+    auto firstGuard = std::move(first).get();
+    EXPECT_FALSE(transfers.tryAcquireTransferToken("key"));
+    firstGuard = {};
+    executor.drain();
+    ASSERT_TRUE(second.isReady());
+    auto secondGuard = std::move(second).get();
+    EXPECT_FALSE(transfers.tryAcquireTransferToken("key"));
+    secondGuard = {};
+    EXPECT_TRUE(transfers.tryAcquireTransferToken("key"));
+  }
+}
+
+TEST(InFlightLookupsTest, MutationSupersedesPromotionBeforePublication) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  folly::coro::Baton publish;
+  int attempts = 0;
+  auto lookup = start(
+      executor,
+      transfers.coalesceLookup(
+          "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+            const auto* token = scan.tryAcquirePromotionToken();
+            EXPECT_NE(token, nullptr);
+            if (++attempts == 1) {
+              co_await publish;
+              EXPECT_TRUE(
+                  token &&
+                  token->getCancellationToken().isCancellationRequested());
+              EXPECT_FALSE(token && token->tryStartPublication());
+              EXPECT_FALSE(scan.isCurrent());
+              co_return LookupOutcome{
+                  makeError(Error::Code::FIND_FAILED, "superseded")};
+            }
+            co_return LookupOutcome{std::nullopt};
+          }));
+  executor.drain();
+  auto mutation = start(
+      executor, transfers.lockForOperation(
+                    "key", InFlightTransfers::TransferPolicy::CancelAndWait));
+  executor.drain();
+  EXPECT_FALSE(mutation.isReady());
+  publish.post();
+  executor.drain();
+  ASSERT_TRUE(mutation.isReady());
+  EXPECT_FALSE(lookup.isReady());
+  auto guard = std::move(mutation).get();
+  guard = {};
+  executor.drain();
+  ASSERT_TRUE(lookup.isReady());
+  EXPECT_EQ(attempts, 2);
+  expectMiss(std::move(lookup).get());
+}
+
+TEST(InFlightLookupsTest, ExplicitPromotionRetryReleasesItsToken) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  int attempts = 0;
+  auto lookup = start(
+      executor, transfers.coalesceLookup(
+                    "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+                      EXPECT_TRUE(scan.isCurrent());
+                      EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
+                      if (++attempts == 1) {
+                        co_return LookupOutcome::retry();
+                      }
+                      co_return LookupOutcome{std::nullopt};
+                    }));
+  executor.drain();
+  ASSERT_TRUE(lookup.isReady());
+  EXPECT_EQ(attempts, 2);
+  expectMiss(std::move(lookup).get());
+}
+
+TEST(InFlightLookupsTest, SharesAsyncExceptionAfterPromotionAdmission) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  int attempts = 0;
+  auto lookup = start(
+      executor, transfers.coalesceLookup(
+                    "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+                      EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
+                      co_await folly::coro::co_reschedule_on_current_executor;
+                      if (++attempts == 1) {
+                        throw std::runtime_error("promotion threw");
+                      }
+                      co_return LookupOutcome{std::nullopt};
+                    }));
+  auto follower =
+      start(executor, transfers.coalesceLookup("key", unexpectedScan));
+  executor.drain();
+  ASSERT_TRUE(lookup.isReady());
+  ASSERT_TRUE(follower.isReady());
+  EXPECT_EQ(attempts, 1);
+  const auto result = std::move(lookup).get();
+  EXPECT_EQ(result, std::move(follower).get());
+  ASSERT_TRUE(result->hasError());
+  EXPECT_EQ(result->error().code_, Error::Code::FIND_FAILED);
+  EXPECT_EQ(result->error().error_, "promotion threw");
+}
+
+TEST(InFlightLookupsTest, SynchronousThrowAfterUpdateIsTerminal) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  int attempts = 0;
+  auto first = transfers.coalesceLookup(
+      "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+        if (++attempts == 1) {
+          {
+            folly::ManualExecutor updateExecutor;
+            auto update =
+                start(updateExecutor,
+                      transfers.lockForOperation(
+                          "key", InFlightTransfers::TransferPolicy::Wait));
+            updateExecutor.drain();
+            if (!update.isReady()) {
+              throw std::logic_error("idle update unexpectedly suspended");
+            }
+            auto guard = std::move(update).get();
+          }
+          EXPECT_FALSE(scan.isCurrent());
+          throw std::runtime_error("factory threw after update");
+        }
+        throw std::logic_error("factory unexpectedly retried");
+      });
+  auto follower =
+      start(executor, transfers.coalesceLookup("key", unexpectedScan));
+  auto producer = start(executor, std::move(first));
+  executor.drain();
+  ASSERT_TRUE(producer.isReady());
+  ASSERT_TRUE(follower.isReady());
+  EXPECT_EQ(attempts, 1);
+  const auto result = std::move(producer).get();
+  EXPECT_EQ(result, std::move(follower).get());
+  ASSERT_TRUE(result->hasError());
+  EXPECT_EQ(result->error().code_, Error::Code::FIND_FAILED);
+  EXPECT_EQ(result->error().error_, "factory threw after update");
+}
+
+CO_TEST(InFlightLookupsTest, AsynchronousThrowAfterUpdateIsTerminal) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  folly::coro::Baton resume;
+  int attempts = 0;
+  auto producer = start(
+      executor, transfers.coalesceLookup(
+                    "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+                      if (++attempts == 1) {
+                        co_await resume;
+                        EXPECT_FALSE(scan.isCurrent());
+                        throw std::runtime_error("task threw after update");
+                      }
+                      co_return LookupOutcome{std::nullopt};
+                    }));
+  auto follower =
+      start(executor, transfers.coalesceLookup("key", unexpectedScan));
+  executor.drain();
+  CO_ASSERT_EQ(attempts, 1);
+  {
+    auto guard = (co_await transfers.lockForOperation(
+        "key", InFlightTransfers::TransferPolicy::Wait));
+  }
+  resume.post();
+  executor.drain();
+  CO_ASSERT_TRUE(producer.isReady());
+  CO_ASSERT_TRUE(follower.isReady());
+  EXPECT_EQ(attempts, 1);
+  const auto result = std::move(producer).get();
+  EXPECT_EQ(result, std::move(follower).get());
+  CO_ASSERT_TRUE(result->hasError());
+  EXPECT_EQ(result->error().code_, Error::Code::FIND_FAILED);
+  EXPECT_EQ(result->error().error_, "task threw after update");
+}
+
+TEST(InFlightLookupsTest, ThrowAfterPromotionSupersessionIsTerminal) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  folly::coro::Baton resume;
+  int attempts = 0;
+  auto producer =
+      start(executor,
+            transfers.coalesceLookup(
+                "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+                  if (++attempts == 1) {
+                    EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
+                    co_await resume;
+                    EXPECT_FALSE(scan.isCurrent());
+                    throw std::runtime_error("promotion threw after cancel");
+                  }
+                  co_return LookupOutcome{std::nullopt};
+                }));
+  auto follower =
+      start(executor, transfers.coalesceLookup("key", unexpectedScan));
+  executor.drain();
+  ASSERT_EQ(attempts, 1);
+  auto mutation = start(
+      executor, transfers.lockForOperation(
+                    "key", InFlightTransfers::TransferPolicy::CancelAndWait));
+  executor.drain();
+  EXPECT_FALSE(mutation.isReady());
+  resume.post();
+  executor.drain();
+  ASSERT_TRUE(mutation.isReady());
+  ASSERT_TRUE(producer.isReady());
+  ASSERT_TRUE(follower.isReady());
+  EXPECT_EQ(attempts, 1);
+  const auto result = std::move(producer).get();
+  EXPECT_EQ(result, std::move(follower).get());
+  ASSERT_TRUE(result->hasError());
+  EXPECT_EQ(result->error().code_, Error::Code::FIND_FAILED);
+  EXPECT_EQ(result->error().error_, "promotion threw after cancel");
+}
+
+CO_TEST(InFlightLookupsTest, OneShotErrorSurvivesRemoval) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  folly::coro::Baton resume;
+  auto producer = start(
+      executor, transfers.coalesceLookup("key", [&]() -> Task<LookupResult> {
+        co_await resume;
+        co_return makeError(Error::Code::FIND_FAILED, "one-shot error");
+      }));
+  auto follower =
+      start(executor, transfers.coalesceLookup("key", unexpectedLookup));
+  executor.drain();
+  {
+    auto guard = (co_await transfers.lockForOperation(
+        "key", InFlightTransfers::TransferPolicy::CancelAndWait,
+        InFlightTransfers::MutationKind::Remove));
+  }
+  auto replacement = transfers.coalesceLookup("key", miss);
+  resume.post();
+  executor.drain();
+  CO_ASSERT_TRUE(producer.isReady());
+  CO_ASSERT_TRUE(follower.isReady());
+  const auto result = std::move(producer).get();
+  EXPECT_EQ(result, std::move(follower).get());
+  CO_ASSERT_TRUE(result->hasError());
+  EXPECT_EQ(result->error().error_, "one-shot error");
+  auto joined = transfers.coalesceLookup("key", unexpectedLookup);
+  auto newResult = (co_await std::move(replacement));
+  expectMiss(newResult);
+  EXPECT_EQ(newResult, (co_await std::move(joined)));
+}
+
+CO_TEST(InFlightLookupsTest, RemoveInvalidatesExistingContextOnly) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  folly::coro::Baton oldGate;
+  auto old = start(
+      executor,
+      transfers.coalesceLookup(
+          "key", [&oldGate](const LookupScan& scan) -> Task<LookupOutcome> {
+            co_await oldGate;
+            EXPECT_FALSE(scan.isCurrent());
+            EXPECT_EQ(scan.tryAcquirePromotionToken(), nullptr);
+            co_return LookupOutcome{
+                makeError(Error::Code::FIND_FAILED, "removed")};
+          }));
+  auto oldFollower = transfers.coalesceLookup("key", unexpectedScan);
+  executor.drain();
+  {
+    auto guard = (co_await transfers.lockForOperation(
+        "key", InFlightTransfers::TransferPolicy::CancelAndWait,
+        InFlightTransfers::MutationKind::Remove));
+  }
+  auto replacement = transfers.coalesceLookup(
+      "key", [](const LookupScan& scan) -> Task<LookupOutcome> {
+        EXPECT_TRUE(scan.isCurrent());
+        co_return LookupOutcome{std::nullopt};
+      });
+  oldGate.post();
+  executor.drain();
+  CO_ASSERT_TRUE(old.isReady());
+  const auto oldResult = std::move(old).get();
+  CO_ASSERT_TRUE(oldResult->hasError());
+  EXPECT_EQ(oldResult->error().error_, "removed");
+  EXPECT_EQ(oldResult, (co_await std::move(oldFollower)));
+  auto joined = transfers.coalesceLookup("key", unexpectedScan);
+  const auto result = (co_await std::move(replacement));
+  EXPECT_NE(result, oldResult);
+  EXPECT_EQ(result, (co_await std::move(joined)));
+}
+
+CO_TEST(InFlightLookupsTest, ConditionalRemovalInvalidatesOnlyAfterSuccess) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  folly::coro::Baton finish;
+  auto lookup = start(
+      executor, transfers.coalesceLookup(
+                    "key", [&finish](const LookupScan&) -> Task<LookupOutcome> {
+                      co_await finish;
+                      co_return LookupOutcome{
+                          makeError(Error::Code::FIND_FAILED, "removed")};
+                    }));
+  executor.drain();
+  {
+    auto staleRemoval = (co_await transfers.lockForOperation(
+        "key", InFlightTransfers::TransferPolicy::CancelAndWait));
+  }
+  auto joined = transfers.coalesceLookup("key", unexpectedScan);
+  {
+    auto removal = (co_await transfers.lockForOperation(
+        "key", InFlightTransfers::TransferPolicy::CancelAndWait));
+    removal.invalidateLookup();
+  }
+  auto newLookup = transfers.coalesceLookup(
+      "key", [](const LookupScan&) -> Task<LookupOutcome> {
+        co_return LookupOutcome{std::nullopt};
+      });
+  finish.post();
+  executor.drain();
+  CO_ASSERT_TRUE(lookup.isReady());
+  const auto result = std::move(lookup).get();
+  CO_ASSERT_TRUE(result->hasError());
+  EXPECT_EQ(result->error().error_, "removed");
+  EXPECT_EQ(result, (co_await std::move(joined)));
+  const auto replacement = (co_await std::move(newLookup));
+  expectMiss(replacement);
+  EXPECT_NE(result, replacement);
+}
+
+namespace {
+
+class ObservedLookupItem final : public CacheItem {
+ public:
+  uint32_t getCreationTime() const noexcept override { return 0; }
+  uint32_t getExpiryTime() const noexcept override { return 0; }
+  UnitResult incrementRefCount(CacheComponent&) noexcept override {
+    EXPECT_FALSE(pinned);
+    pinned = true;
+    return folly::unit;
+  }
+  bool decrementRefCount(CacheComponent&) noexcept override {
+    EXPECT_TRUE(pinned);
+    if (beforeUnpin) {
+      beforeUnpin();
+    }
+    pinned = false;
+    return false; // The test owns the item.
+  }
+  Key getKey() const noexcept override { return "key"; }
+  void* getMemory() const noexcept override { return nullptr; }
+  uint32_t getMemorySize() const noexcept override { return 0; }
+  uint32_t getTotalSize() const noexcept override { return 0; }
+
+  bool pinned{false};
+  folly::Function<void()> beforeUnpin;
+
+ private:
+  Result<CacheItem*> clone(CacheComponent& cache,
+                           void*) const noexcept override {
+    return cloneRefCounted(cache);
+  }
+  void move(void*) noexcept override { ADD_FAILURE() << "Not an inline item"; }
+};
+
+} // namespace
+
+TEST(InFlightLookupsTest, RejectedPromotionDropsHitBeforeMutationDrains) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  test::RAMCacheFactory factory;
+  auto component = factory.create();
+  ObservedLookupItem item;
+  folly::coro::Baton resume;
+  int attempts = 0;
+  folly::ManualExecutor mutationExecutor;
+  // Run any prematurely woken mutation while the rejected hit is still pinned.
+  item.beforeUnpin = [&mutationExecutor] { mutationExecutor.drain(); };
+  auto lock = [&]() -> Task<InFlightTransfers::KeyOperationGuard> {
+    auto guard = co_await transfers.lockForOperation(
+        "key", InFlightTransfers::TransferPolicy::CancelAndWait);
+    EXPECT_FALSE(item.pinned);
+    co_return guard;
+  };
+  auto lookup = start(
+      executor,
+      transfers.coalesceLookup(
+          "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+            if (++attempts == 1) {
+              EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
+              auto hit = tryCreateHandle<ReadHandle>(*component, item);
+              co_await resume;
+              EXPECT_FALSE(scan.isCurrent());
+              co_return LookupOutcome{std::optional{std::move(hit).value()}};
+            }
+            co_return LookupOutcome{std::nullopt};
+          }));
+  executor.drain();
+  ASSERT_EQ(attempts, 1);
+  ASSERT_TRUE(item.pinned);
+  auto mutation = start(mutationExecutor, lock());
+  mutationExecutor.drain();
+  EXPECT_FALSE(mutation.isReady());
+  resume.post();
+  executor.drain();
+  mutationExecutor.drain();
+  ASSERT_TRUE(mutation.isReady());
+  EXPECT_FALSE(item.pinned);
+  EXPECT_FALSE(lookup.isReady());
+  {
+    auto guard = std::move(mutation).get();
+  }
+  executor.drain();
+  ASSERT_TRUE(lookup.isReady());
+  EXPECT_EQ(attempts, 2);
+  expectMiss(std::move(lookup).get());
+  EXPECT_TRUE(component->shutdown().hasValue());
+}
+
+CO_TEST(InFlightLookupsTest, RemovedScanDiscardsHitAndPreservesReplacement) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  test::RAMCacheFactory factory;
+  auto component = factory.create();
+  ObservedLookupItem item;
+  folly::coro::Baton resume;
+  auto old = start(
+      executor,
+      transfers.coalesceLookup(
+          "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+            auto hit = tryCreateHandle<ReadHandle>(*component, item);
+            co_await resume;
+            EXPECT_FALSE(scan.isCurrent());
+            co_return LookupOutcome{std::optional{std::move(hit).value()}};
+          }));
+  auto follower = transfers.coalesceLookup("key", unexpectedScan);
+  executor.drain();
+  CO_ASSERT_TRUE(item.pinned);
+  {
+    auto guard = (co_await transfers.lockForOperation(
+        "key", InFlightTransfers::TransferPolicy::CancelAndWait,
+        InFlightTransfers::MutationKind::Remove));
+  }
+  auto replacement = transfers.coalesceLookup(
+      "key", [](const LookupScan&) -> Task<LookupOutcome> {
+        co_return LookupOutcome{std::nullopt};
+      });
+  resume.post();
+  executor.drain();
+  CO_ASSERT_TRUE(old.isReady());
+  auto oldResult = std::move(old).get();
+  expectMiss(oldResult);
+  EXPECT_EQ(oldResult, (co_await std::move(follower)));
+  EXPECT_FALSE(item.pinned);
+  auto joined = transfers.coalesceLookup("key", unexpectedScan);
+  auto newResult = (co_await std::move(replacement));
+  expectMiss(newResult);
+  EXPECT_NE(newResult, oldResult);
+  EXPECT_EQ(newResult, (co_await std::move(joined)));
+  EXPECT_TRUE(component->shutdown().hasValue());
+}
+
+CO_TEST(InFlightLookupsTest, WaitForOperationIncludesMutationReservation) {
+  InFlightTransfers transfers;
+  folly::ManualExecutor executor;
+  std::optional<InFlightTransfers::KeyOperationGuard> guard{
+      (co_await transfers.lockForOperation(
+          "key", InFlightTransfers::TransferPolicy::CancelAndWait))};
+  auto wait =
+      folly::coro::co_withExecutor(&executor, transfers.waitForOperation("key"))
+          .start();
+  executor.drain();
+  EXPECT_FALSE(wait.isReady());
+  guard.reset();
+  executor.drain();
+  EXPECT_TRUE(wait.isReady());
+  std::move(wait).get();
+}
+
+TEST(InFlightLookupsTest, TransferAdmissionMarksOnlyWhenIdle) {
+  InFlightTransfers transfers;
+  size_t marked = 0;
+  auto failed = transfers.tryAcquireTransferToken("key", [&] {
+    ++marked;
+    return false;
+  });
+  EXPECT_FALSE(failed);
+  EXPECT_EQ(marked, 1);
+  auto token = transfers.tryAcquireTransferToken("key", [&] {
+    ++marked;
+    return true;
+  });
+  ASSERT_TRUE(token);
+  EXPECT_EQ(marked, 2);
+  EXPECT_FALSE(transfers.tryAcquireTransferToken("key", [&] {
+    ++marked;
+    return true;
+  }));
+  EXPECT_EQ(marked, 2);
 }

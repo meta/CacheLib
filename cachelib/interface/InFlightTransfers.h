@@ -20,9 +20,12 @@
 #include <folly/Function.h>
 #include <folly/coro/Task.h>
 
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "cachelib/interface/CacheItem.h"
 #include "cachelib/interface/Handle.h"
@@ -42,6 +45,7 @@ class InFlightTransfers {
  private:
   struct Entry;
   struct GetCtx;
+  struct LookupAttempt;
   class LookupOwner;
   struct Registration;
   struct State;
@@ -60,6 +64,9 @@ class InFlightTransfers {
 
  public:
   enum class TransferPolicy { Wait, CancelAndWait };
+  class KeyOperationGuard;
+  class LookupScan;
+  enum class MutationKind { Update, Remove };
 
   class TransferToken {
    public:
@@ -73,8 +80,15 @@ class InFlightTransfers {
     // Retaining a cancellation token does not retain the registration.
     folly::CancellationToken getCancellationToken() const noexcept;
 
+    // Admit publication unless a cancelling operation has superseded it.
+    // Wait-only guards allow publication and wait for execution and cleanup.
+    bool tryStartPublication() const noexcept;
+
    private:
     friend InFlightTransfers;
+    friend struct LookupAttempt;
+    friend class LookupScan;
+    friend class KeyOperationGuard;
     explicit TransferToken(std::shared_ptr<Registration> node) noexcept;
 
     RegistrationGuard registration_;
@@ -89,6 +103,10 @@ class InFlightTransfers {
     KeyOperationGuard(KeyOperationGuard&&) noexcept = default;
     KeyOperationGuard& operator=(KeyOperationGuard&&) noexcept = default;
 
+    // Invalidate the pending lookup after a conditional removal succeeds.
+    // An Update guard alone leaves the lookup eligible to retry.
+    void invalidateLookup() const noexcept;
+
    private:
     friend InFlightTransfers;
     explicit KeyOperationGuard(std::shared_ptr<Registration> node) noexcept;
@@ -100,6 +118,48 @@ class InFlightTransfers {
   using SharedLookupResult = std::shared_ptr<const LookupResult>;
 
   using LookupFunction = folly::Function<folly::coro::Task<LookupResult>()>;
+
+  // A snapshot for one attempt, not a registration or completion handle.
+  // Do not retain a reference to it or a token it lends beyond the callback.
+  class LookupScan {
+   public:
+    ~LookupScan() = default;
+    LookupScan(const LookupScan&) = delete;
+    LookupScan& operator=(const LookupScan&) = delete;
+    LookupScan(LookupScan&&) = delete;
+    LookupScan& operator=(LookupScan&&) = delete;
+
+    // Recheck the version or the admitted promotion. Publication rechecks
+    // atomically.
+    bool isCurrent() const noexcept;
+
+    // Reserve a promotion only if the scan is current and the key is idle.
+    // Returns nullptr if admission fails. A successful token is borrowed; the
+    // registry retains it through publication and releases it after the work's
+    // resources have been cleaned up. Request at most one token per attempt.
+    const TransferToken* tryAcquirePromotionToken() const;
+
+   private:
+    friend InFlightTransfers;
+    explicit LookupScan(LookupAttempt& attempt) noexcept : attempt_(attempt) {}
+    LookupAttempt& attempt_;
+  };
+
+  class LookupOutcome {
+   public:
+    // Offers a hit, miss, or error for validation. Does not publish it.
+    explicit LookupOutcome(LookupResult result) noexcept
+        : result_(std::in_place, std::move(result)) {}
+    static LookupOutcome retry() noexcept { return LookupOutcome{}; }
+
+   private:
+    friend InFlightTransfers;
+    LookupOutcome() noexcept = default;
+    std::optional<LookupResult> result_;
+  };
+
+  using ValidatedLookupFunction =
+      folly::Function<folly::coro::Task<LookupOutcome>(const LookupScan&)>;
 
   InFlightTransfers();
   ~InFlightTransfers() = default;
@@ -124,15 +184,34 @@ class InFlightTransfers {
   // until its work ends; anything it borrows must remain alive until then. A
   // hit must contain an ingress ReadHandle for this key. It pins the item as
   // long as a task or result retains it; the component must outlive them.
-  // This does not reserve the key or validate cache state. Callers must
-  // coordinate publication and mutations; transfers complete independently.
+  // This one-shot overload does not validate a tier scan. Use the validated
+  // form for work that must coordinate with transfers and mutations. Calls
+  // for a key must represent the same logical operation and validation mode.
   folly::coro::Task<SharedLookupResult> coalesceLookup(Key key,
                                                        LookupFunction lookup);
+
+  // Like the one-shot overload, but waits for earlier operations before each
+  // attempt and validates the outcome against the scan or borrowed promotion
+  // token. The selected factory may run again if an attempt requests retry or
+  // loses validation; its captures must be usable for each attempt. An empty
+  // factory or thrown exception is a terminal FIND_FAILED. An invalidating
+  // removal discards any promotion outcome or scan hit. A result independent
+  // of a promotion can still report an error to the original callers, never
+  // to a replacement lookup.
+  folly::coro::Task<SharedLookupResult> coalesceLookup(
+      Key key, ValidatedLookupFunction lookup);
 
   // Returns nullopt while a transfer is registered or a key operation guard is
   // pending or held for this key. Destroying the owning token releases the
   // registration without cancelling. Tokens may outlive this registry.
   std::optional<TransferToken> tryAcquireTransferToken(Key key);
+
+  // Runs mark under the entry mutex only when admission is possible. A true
+  // result makes the source unfindable and registers the transfer atomically
+  // with respect to lookups and mutations. mark must not re-enter this
+  // registry.
+  std::optional<TransferToken> tryAcquireTransferToken(
+      Key key, const std::function<bool()>& mark);
 
   // Requests cancellation only if the current tail is a transfer. Does not
   // cancel through queued guards or block new registrations. Callbacks may run
@@ -152,6 +231,10 @@ class InFlightTransfers {
   // this registry. Recheck cache state after waiting.
   folly::coro::Task<void> waitForTransfer(Key key);
 
+  // Also waits for a pending/held mutation, without cancelling it. Snapshot
+  // immediately, then recheck tiers and the lookup version after completion.
+  folly::coro::Task<void> waitForOperation(Key key);
+
   // When awaited, reserves the key and waits for its transfer and earlier
   // guards in registration order. New transfers stay blocked until release.
   // CancelAndWait requests cancellation only when the immediate predecessor
@@ -169,8 +252,8 @@ class InFlightTransfers {
   // Do not await while holding this key's guard or transfer token, or locks
   // needed by earlier work. Caller cancellation is ignored; the task and guard
   // may outlive the registry.
-  folly::coro::Task<KeyOperationGuard> lockForOperation(Key key,
-                                                        TransferPolicy policy);
+  folly::coro::Task<KeyOperationGuard> lockForOperation(
+      Key key, TransferPolicy policy, MutationKind kind = MutationKind::Update);
 
  private:
   static std::shared_ptr<Entry> getOrCreateEntry(std::shared_ptr<State> state,
@@ -179,10 +262,18 @@ class InFlightTransfers {
   static folly::coro::Task<void> waitForCompletion(
       std::shared_ptr<Registration> node);
   static folly::coro::Task<KeyOperationGuard> lockForOperationImpl(
-      std::shared_ptr<State> state, std::string key, TransferPolicy policy);
+      std::shared_ptr<State> state,
+      std::string key,
+      TransferPolicy policy,
+      MutationKind kind);
 
   static folly::coro::Task<SharedLookupResult> runLookup(LookupOwner owner,
                                                          LookupFunction lookup);
+  static folly::coro::Task<SharedLookupResult> runLookup(
+      LookupOwner owner, ValidatedLookupFunction lookup);
+  template <typename Function>
+  folly::coro::Task<SharedLookupResult> coalesceLookupImpl(Key key,
+                                                           Function& lookup);
   static folly::coro::Task<SharedLookupResult> waitForLookup(
       std::shared_ptr<GetCtx> context);
 

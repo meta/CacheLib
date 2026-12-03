@@ -59,6 +59,7 @@ struct InFlightTransfers::Entry {
   std::mutex mutex;
   std::weak_ptr<Registration> current;
   std::weak_ptr<GetCtx> lookup;
+  uint64_t version{0};
 };
 
 struct InFlightTransfers::Registration {
@@ -78,6 +79,8 @@ struct InFlightTransfers::Registration {
   folly::CancellationSource cancellation_;
   folly::coro::Baton finished_;
   std::shared_ptr<Registration> next_;
+  // Protected by entry->mutex.
+  bool superseded{false};
 
   bool isTransfer() const noexcept { return cancellation_.canBeCancelled(); }
 };
@@ -98,8 +101,32 @@ struct InFlightTransfers::GetCtx {
   }
 
   std::shared_ptr<Entry> entry;
+  bool removed{false};
   std::optional<LookupResult> result{std::in_place, std::nullopt};
   folly::coro::Baton finished_;
+};
+
+struct InFlightTransfers::LookupAttempt {
+  GetCtx* context;
+  uint64_t version;
+  std::optional<TransferToken> promotion;
+
+  bool isIdleScanLocked() const noexcept {
+    const auto& entry = *context->entry;
+    return !context->removed && entry.version == version &&
+           entry.current.expired();
+  }
+
+  bool canPublishLocked() const noexcept {
+    if (!promotion) {
+      return isIdleScanLocked();
+    }
+    // A wait-only successor can replace the entry tail without revoking this
+    // attempt's promotion.
+    const auto& node = promotion->registration_.node_;
+    return !context->removed && !node->superseded &&
+           !node->cancellation_.getToken().isCancellationRequested();
+  }
 };
 
 class InFlightTransfers::LookupOwner {
@@ -108,7 +135,7 @@ class InFlightTransfers::LookupOwner {
       : context_(std::move(context)) {}
   ~LookupOwner() {
     if (context_) {
-      finish(context_);
+      finish(nullptr);
     }
   }
   LookupOwner(const LookupOwner&) = delete;
@@ -116,29 +143,66 @@ class InFlightTransfers::LookupOwner {
   LookupOwner(LookupOwner&&) noexcept = default;
   LookupOwner& operator=(LookupOwner&&) = delete;
 
+  GetCtx* context() const noexcept { return context_.get(); }
+
   SharedLookupResult complete(LookupResult result) noexcept {
+    return finish(&result);
+  }
+
+  SharedLookupResult finish(LookupResult* result,
+                            const LookupAttempt* attempt = nullptr) noexcept {
     static_assert(std::is_nothrow_move_constructible_v<LookupResult>);
-    auto context = std::move(context_);
-    context->result.emplace(std::move(result));
-    finish(context);
-    return GetCtx::shareResult(std::move(context));
+    auto& entry = *context_->entry;
+    std::shared_ptr<GetCtx> completed;
+    {
+      std::lock_guard lock{entry.mutex};
+      const bool registered = !entry.lookup.owner_before(context_) &&
+                              !context_.owner_before(entry.lookup);
+      const bool live = registered && !context_->removed;
+      if (live && attempt && !attempt->canPublishLocked()) {
+        return {};
+      }
+      if (result &&
+          (live || ((!attempt || !attempt->promotion) && result->hasError()))) {
+        context_->result.emplace(std::move(*result));
+      }
+      if (registered) {
+        entry.lookup.reset();
+      }
+      completed = std::move(context_);
+    }
+    // An invalidated lookup can't publish a hit or disturb its replacement.
+    // Keep this context alive across inline waiter resumption.
+    completed->finished_.post();
+    return GetCtx::shareResult(std::move(completed));
   }
 
  private:
-  static void finish(const std::shared_ptr<GetCtx>& context) noexcept {
-    auto& entry = *context->entry;
-    {
-      std::lock_guard lock{entry.mutex};
-      if (!entry.lookup.owner_before(context) &&
-          !context.owner_before(entry.lookup)) {
-        entry.lookup.reset();
-      }
-    }
-    context->finished_.post();
-  }
-
   std::shared_ptr<GetCtx> context_;
 };
+
+bool InFlightTransfers::LookupScan::isCurrent() const noexcept {
+  std::lock_guard lock{attempt_.context->entry->mutex};
+  return attempt_.canPublishLocked();
+}
+
+// A null token reports that the attempt cannot reserve a promotion.
+// NOLINTNEXTLINE(facebook-hte-NullableReturn)
+const InFlightTransfers::TransferToken*
+InFlightTransfers::LookupScan::tryAcquirePromotionToken() const {
+  const auto& entry = attempt_.context->entry;
+  auto node =
+      std::make_shared<Registration>(entry, folly::CancellationSource{});
+  {
+    std::lock_guard lock{entry->mutex};
+    if (attempt_.promotion || !attempt_.isIdleScanLocked()) {
+      return nullptr;
+    }
+    entry->current = node;
+    ++entry->version;
+    return &attempt_.promotion.emplace(TransferToken{std::move(node)});
+  }
+}
 
 InFlightTransfers::InFlightTransfers() : state_(std::make_shared<State>()) {}
 
@@ -197,14 +261,74 @@ InFlightTransfers::runLookup(LookupOwner owner, LookupFunction lookup) {
 }
 
 folly::coro::Task<InFlightTransfers::SharedLookupResult>
+InFlightTransfers::runLookup(LookupOwner owner,
+                             ValidatedLookupFunction lookup) {
+  if (!lookup) {
+    co_return owner.complete(lookupFailure("lookup factory is empty"));
+  }
+  auto* context = owner.context();
+  auto& entry = *context->entry;
+  for (;;) {
+    std::shared_ptr<Registration> pending;
+    std::optional<uint64_t> version;
+    {
+      std::lock_guard lock{entry.mutex};
+      pending = entry.current.lock();
+      if (!pending && !context->removed) {
+        version = entry.version;
+      }
+    }
+    if (pending) {
+      co_await pending->finished_;
+      continue;
+    }
+    if (!version) {
+      co_return owner.finish(nullptr);
+    }
+
+    // Destroy a rejected result before the token releases a waiting mutation.
+    LookupAttempt attempt{context, *version, std::nullopt};
+    try {
+      const LookupScan scan{attempt};
+      auto outcome = co_await lookup(scan);
+      if (outcome.result_) {
+        if (auto completed = owner.finish(&*outcome.result_, &attempt)) {
+          co_return completed;
+        }
+      }
+    } catch (const std::exception& ex) {
+      co_return owner.complete(lookupFailure(ex.what()));
+    } catch (...) {
+      co_return owner.complete(
+          lookupFailure("lookup threw an unknown exception"));
+    }
+  }
+}
+
+folly::coro::Task<InFlightTransfers::SharedLookupResult>
 InFlightTransfers::coalesceLookup(Key key, LookupFunction lookup) {
+  // The helper consumes the callable before returning its task.
+  // NOLINTNEXTLINE(facebook-folly-coro-return-captures-local-var)
+  return coalesceLookupImpl(key, lookup);
+}
+
+folly::coro::Task<InFlightTransfers::SharedLookupResult>
+InFlightTransfers::coalesceLookup(Key key, ValidatedLookupFunction lookup) {
+  // The helper consumes the callable before returning its task.
+  // NOLINTNEXTLINE(facebook-folly-coro-return-captures-local-var)
+  return coalesceLookupImpl(key, lookup);
+}
+
+template <typename Function>
+folly::coro::Task<InFlightTransfers::SharedLookupResult>
+InFlightTransfers::coalesceLookupImpl(Key key, Function& lookup) {
   auto entry = getOrCreateEntry(state_, std::string{key.data(), key.size()});
   std::shared_ptr<GetCtx> context;
   bool first = false;
   {
     std::lock_guard lock{entry->mutex};
     context = entry->lookup.lock();
-    if (!context) {
+    if (!context || context->removed) {
       context = std::make_shared<GetCtx>(entry);
       entry->lookup = context;
       first = true;
@@ -248,6 +372,7 @@ InFlightTransfers::RegistrationGuard::~RegistrationGuard() {
         !node.owner_before(entry.current)) {
       entry.current.reset();
     }
+    ++entry.version;
   }
   // Keep the baton alive across inline waiter resumption, outside locks.
   node->finished_.post();
@@ -261,23 +386,53 @@ InFlightTransfers::KeyOperationGuard::KeyOperationGuard(
     std::shared_ptr<Registration> node) noexcept
     : registration_(std::move(node)) {}
 
+void InFlightTransfers::KeyOperationGuard::invalidateLookup() const noexcept {
+  const auto& node = registration_.node_;
+  if (!node) {
+    return;
+  }
+  auto& entry = *node->entry;
+  std::lock_guard lock{entry.mutex};
+  ++entry.version;
+  if (auto lookup = entry.lookup.lock()) {
+    lookup->removed = true;
+  }
+}
+
 folly::CancellationToken
 InFlightTransfers::TransferToken::getCancellationToken() const noexcept {
   const auto& node = registration_.node_;
   return node ? node->cancellation_.getToken() : folly::CancellationToken{};
 }
 
+bool InFlightTransfers::TransferToken::tryStartPublication() const noexcept {
+  const auto& node = registration_.node_;
+  if (!node) {
+    return false;
+  }
+  std::lock_guard lock{node->entry->mutex};
+  return !node->superseded &&
+         !node->cancellation_.getToken().isCancellationRequested();
+}
+
 std::optional<InFlightTransfers::TransferToken>
 InFlightTransfers::tryAcquireTransferToken(Key key) {
+  return tryAcquireTransferToken(key, [] { return true; });
+}
+
+std::optional<InFlightTransfers::TransferToken>
+InFlightTransfers::tryAcquireTransferToken(Key key,
+                                           const std::function<bool()>& mark) {
   auto entry = getOrCreateEntry(state_, std::string{key.data(), key.size()});
   auto node =
       std::make_shared<Registration>(entry, folly::CancellationSource{});
   {
     std::lock_guard lock{entry->mutex};
-    if (!entry->current.expired()) {
+    if (!entry->current.expired() || !mark()) {
       return std::nullopt;
     }
     entry->current = node;
+    ++entry->version;
   }
   return TransferToken{std::move(node)};
 }
@@ -322,6 +477,10 @@ folly::coro::Task<void> InFlightTransfers::waitForTransfer(Key key) {
   return waitForCompletion(std::move(node));
 }
 
+folly::coro::Task<void> InFlightTransfers::waitForOperation(Key key) {
+  return waitForCompletion(findRegistration(key));
+}
+
 folly::coro::Task<void> InFlightTransfers::waitForCompletion(
     std::shared_ptr<Registration> node) {
   if (node) {
@@ -330,22 +489,35 @@ folly::coro::Task<void> InFlightTransfers::waitForCompletion(
 }
 
 folly::coro::Task<InFlightTransfers::KeyOperationGuard>
-InFlightTransfers::lockForOperation(Key key, TransferPolicy policy) {
+InFlightTransfers::lockForOperation(Key key,
+                                    TransferPolicy policy,
+                                    MutationKind kind) {
   return lockForOperationImpl(state_, std::string{key.data(), key.size()},
-                              policy);
+                              policy, kind);
 }
 
 folly::coro::Task<InFlightTransfers::KeyOperationGuard>
 InFlightTransfers::lockForOperationImpl(std::shared_ptr<State> state,
                                         std::string key,
-                                        TransferPolicy policy) {
+                                        TransferPolicy policy,
+                                        MutationKind kind) {
   auto entry = getOrCreateEntry(std::move(state), std::move(key));
   auto node = std::make_shared<Registration>(entry);
   KeyOperationGuard guard{node};
   {
     std::lock_guard lock{entry->mutex};
     node->next_ = entry->current.lock();
+    if (policy == TransferPolicy::CancelAndWait && node->next_ &&
+        node->next_->cancellation_.canBeCancelled()) {
+      node->next_->superseded = true;
+    }
     entry->current = node;
+    ++entry->version;
+    if (kind == MutationKind::Remove) {
+      if (auto lookup = entry->lookup.lock()) {
+        lookup->removed = true;
+      }
+    }
   }
   if (const auto& previous = node->next_) {
     if (policy == TransferPolicy::CancelAndWait && previous->isTransfer()) {
