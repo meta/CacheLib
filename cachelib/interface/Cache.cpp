@@ -18,35 +18,50 @@
 
 #include <folly/logging/xlog.h>
 
+#include <stdexcept>
 #include <utility>
 
 namespace facebook::cachelib::interface {
 
-Cache::Cache(std::unique_ptr<CacheComponent> component) noexcept
-    : component_(std::move(component)) {
-  XCHECK(component_) << "Cache requires a non-null component";
+Cache::Cache(std::unique_ptr<CacheComponent> component) {
+  if (!component) {
+    throw std::invalid_argument("Cache requires a non-null component");
+  }
+  components_.push_back(std::move(component));
+}
+
+Cache::Cache(std::vector<std::unique_ptr<CacheComponent>> components)
+    : components_(std::move(components)) {
+  if (components_.empty()) {
+    throw std::invalid_argument("Cache requires at least one component");
+  }
+  for (const auto& component : components_) {
+    if (!component) {
+      throw std::invalid_argument("Cache requires non-null components");
+    }
+  }
 }
 
 folly::coro::Task<Result<AllocatedHandle>> Cache::allocate(
     Key key, uint32_t valueSize, uint32_t creationTime, uint32_t ttlSecs) {
-  auto result =
-      co_await component_->allocate(key, valueSize, creationTime, ttlSecs);
+  auto result = co_await components_.front()->allocate(key, valueSize,
+                                                       creationTime, ttlSecs);
   co_return std::move(result).then([](AllocatedDescriptor descriptor) {
     return std::move(descriptor).release();
   });
 }
 
 folly::coro::Task<UnitResult> Cache::insert(AllocatedHandle&& handle) {
-  return component_->insert(std::move(handle));
+  return components_.front()->insert(std::move(handle));
 }
 
 folly::coro::Task<Result<std::optional<AllocatedHandle>>>
 Cache::insertOrReplace(AllocatedHandle&& handle) {
-  return component_->insertOrReplace(std::move(handle));
+  return components_.front()->insertOrReplace(std::move(handle));
 }
 
 folly::coro::Task<Result<bool>> Cache::exists(Key key) {
-  auto result = co_await component_->find(key);
+  auto result = co_await components_.front()->find(key);
   if (result.hasError()) {
     co_return folly::makeUnexpected(std::move(result).error());
   }
@@ -54,7 +69,7 @@ folly::coro::Task<Result<bool>> Cache::exists(Key key) {
 }
 
 folly::coro::Task<Result<std::optional<ReadHandle>>> Cache::find(Key key) {
-  auto result = co_await component_->find(key);
+  auto result = co_await components_.front()->find(key);
   if (result.hasError()) {
     co_return folly::makeUnexpected(std::move(result).error());
   }
@@ -66,7 +81,7 @@ folly::coro::Task<Result<std::optional<ReadHandle>>> Cache::find(Key key) {
 
 folly::coro::Task<Result<std::optional<WriteHandle>>> Cache::findToWrite(
     Key key) {
-  auto result = co_await component_->findToWrite(key);
+  auto result = co_await components_.front()->findToWrite(key);
   if (result.hasError()) {
     co_return folly::makeUnexpected(std::move(result).error());
   }
@@ -77,20 +92,40 @@ folly::coro::Task<Result<std::optional<WriteHandle>>> Cache::findToWrite(
 }
 
 folly::coro::AsyncGenerator<ReadHandle> Cache::iterator() {
-  auto iterator = component_->iterator();
+  auto iterator = components_.front()->iterator();
   while (auto item = co_await iterator.next()) {
     co_yield std::move(item).value().release();
   }
 }
 
 folly::coro::Task<Result<bool>> Cache::remove(Key key) {
-  return component_->remove(key);
+  return components_.front()->remove(key);
 }
 
 folly::coro::Task<UnitResult> Cache::remove(ReadHandle&& handle) {
-  return component_->remove(std::move(handle));
+  return components_.front()->remove(std::move(handle));
 }
 
-UnitResult Cache::shutdown() { return component_->shutdown(); }
+UnitResult Cache::shutdown() {
+  if (shutDown_) {
+    return folly::unit;
+  }
+  shutDown_ = true;
+  std::optional<Error> error;
+  for (size_t i = 0; i < components_.size(); ++i) {
+    auto result = components_[i]->shutdown();
+    if (result.hasError()) {
+      XLOG(ERR) << "Cache component " << i
+                << " failed to shut down: " << result.error().error_;
+      if (!error) {
+        error.emplace(std::move(result).error());
+      }
+    }
+  }
+  if (error) {
+    return folly::makeUnexpected(std::move(*error));
+  }
+  return folly::unit;
+}
 
 } // namespace facebook::cachelib::interface

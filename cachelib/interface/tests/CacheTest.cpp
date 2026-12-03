@@ -19,6 +19,7 @@
 
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -97,6 +98,11 @@ CO_TYPED_TEST(CacheTest, InsertOrReplaceOverwritesExistingValue) {
   EXPECT_EQ(std::string(static_cast<const char*>(found->getMemory()),
                         found->getMemorySize()),
             replacement);
+}
+
+TEST(CacheConfigurationTest, RejectsNullSingleComponent) {
+  EXPECT_THROW((void)Cache(std::unique_ptr<CacheComponent>{}),
+               std::invalid_argument);
 }
 
 CO_TYPED_TEST(CacheTest, FindToWriteReturnsWritableHandle) {

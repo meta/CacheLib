@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "cachelib/interface/CacheComponent.h"
 
@@ -49,14 +50,16 @@ namespace facebook::cachelib::interface {
  */
 class Cache {
  public:
-  explicit Cache(std::unique_ptr<CacheComponent> component) noexcept;
+  explicit Cache(std::unique_ptr<CacheComponent> component);
+  // Components are ordered from ingress to the lowest tier.
+  explicit Cache(std::vector<std::unique_ptr<CacheComponent>> components);
 
   Cache(const Cache&) = delete;
   Cache& operator=(const Cache&) = delete;
   // Not movable: allocate(), exists(), find(), findToWrite(), and iterator()
-  // are coroutines that capture `this` and don't read component_ until the
+  // are coroutines that capture `this` and don't read components_ until the
   // first co_await, so moving between creating one and awaiting it would leave
-  // it dereferencing the moved-from Cache's empty component_.
+  // it dereferencing the moved-from Cache's empty components_.
   Cache(Cache&&) = delete;
   Cache& operator=(Cache&&) = delete;
   ~Cache() = default;
@@ -179,7 +182,8 @@ class Cache {
   UnitResult shutdown();
 
  private:
-  std::unique_ptr<CacheComponent> component_;
+  std::vector<std::unique_ptr<CacheComponent>> components_;
+  bool shutDown_{false};
 };
 
 } // namespace facebook::cachelib::interface
