@@ -1,0 +1,21 @@
+{
+  "cache_config": {
+    "allocator": "LRU",
+    "cacheSizeMB": 8192,
+    "poolRebalanceIntervalSec": 0,
+    "htBucketPower": 22,
+    "htLockPower": 16
+  },
+  "test_config": {
+    "name": "sync_kv",
+    "numOps": 30000000,
+    "numThreads": 16,
+    "numKeys": 1000000,
+    "keySizeRange": [30, 32],
+    "keySizeRangeProbability": [1.0],
+    "valSizeRange": [64, 512],
+    "valSizeRangeProbability": [1.0],
+    "getRatio": 0.9,
+    "setRatio": 0.1
+  }
+}

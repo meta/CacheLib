@@ -266,7 +266,7 @@ struct StressorConfig : public JSONConfig {
   // standard stress test using the workload config against an instance of the
   // cache defined by the CacheConfig. Other supported options are
   // "high_refcount", "cachelib_map", "cachelib_range_map", "fast_shutdown",
-  // "async", "object_cache", and "cache_component"
+  // "async", "object_cache", "cache_component", and "sync_kv"
   std::string name;
 
   // follow get misses with a set
@@ -298,6 +298,13 @@ struct StressorConfig : public JSONConfig {
   // If enabled, each value will be read on find. This is useful for measuring
   // performance of value access.
   bool touchValue{false};
+
+  // sync_kv stressor only: write a hash of the key and the value length into
+  // each value and verify the whole value on every hit. Mismatches fail the
+  // test. This catches values that are corrupted, cut short or returned for
+  // another key, but not stale ones, and an empty value always passes. The
+  // check runs inside the timed get, so do not use it for performance numbers.
+  bool checkValues{false};
 
   uint64_t numOps{0};     // operation per thread
   uint64_t numThreads{0}; // number of threads that will run

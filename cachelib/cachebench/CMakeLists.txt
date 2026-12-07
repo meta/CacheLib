@@ -19,6 +19,8 @@ set_source_files_properties(
 
 add_library (cachelib_cachebench
   ./cache/Cache.cpp
+  ./cache/InProcessSyncKVCache.cpp
+  ./cache/SyncKVCache.cpp
   ./cache/components/Components.cpp
   ./cache/components/FlashComponent.cpp
   ./cache/components/RAMComponent.cpp
@@ -34,6 +36,7 @@ add_library (cachelib_cachebench
   ./runner/ProgressTracker.cpp
   ./runner/Runner.cpp
   ./runner/Stressor.cpp
+  ./runner/SyncKVStressor.cpp
   ./util/AggregateStats.cpp
   ./util/CacheConfig.cpp
   ./util/Config.cpp
@@ -117,6 +120,7 @@ if (BUILD_TESTS)
   add_source_test (util/tests/MemoryMonitorScriptTest.cpp)
   add_source_test (util/tests/NandWritesTest.cpp)
   add_source_test (cache/tests/TimeStampTickerTest.cpp)
+  add_source_test (runner/tests/SyncKVStressorTest.cpp)
 
   # Verify that cachebench can run a sample workload
   add_test (

@@ -25,6 +25,7 @@
 #include "cachelib/cachebench/runner/FastShutdown.h"
 #include "cachelib/cachebench/runner/IntegrationStressor.h"
 #include "cachelib/cachebench/runner/ObjectCacheStressor.h"
+#include "cachelib/cachebench/runner/SyncKVStressor.h"
 #include "cachelib/cachebench/workload/BinaryKVReplayGenerator.h"
 #include "cachelib/cachebench/workload/BlockChunkReplayGenerator.h"
 #include "cachelib/cachebench/workload/KVReplayGenerator.h"
@@ -171,6 +172,10 @@ std::unique_ptr<GeneratorBase> makeGenerator(const StressorConfig& config) {
 
 std::unique_ptr<Stressor> Stressor::makeStressor(
     const CacheConfig& cacheConfig, const StressorConfig& stressorConfig) {
+  if (stressorConfig.checkValues && stressorConfig.name != "sync_kv") {
+    throw std::invalid_argument(
+        "checkValues is only supported by the sync_kv stressor");
+  }
   if (stressorConfig.name == "high_refcount") {
     return std::make_unique<HighRefcountStressor>(cacheConfig,
                                                   stressorConfig.numOps);
@@ -210,6 +215,9 @@ std::unique_ptr<Stressor> Stressor::makeStressor(
   } else if (stressorConfig.name == "cache_component") {
     return std::make_unique<CacheComponentStressor>(
         cacheConfig, stressorConfig, makeGenerator(stressorConfig));
+  } else if (stressorConfig.name == "sync_kv") {
+    return std::make_unique<SyncKVStressor>(cacheConfig, stressorConfig,
+                                            makeGenerator(stressorConfig));
   } else if (stressorConfig.name == "object_cache") {
     auto generator = makeGenerator(stressorConfig);
     if (cacheConfig.allocator == "LRU") {

@@ -20,7 +20,9 @@
 #include <folly/Range.h>
 #include <gflags/gflags.h>
 
+#include <cmath>
 #include <limits>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -1241,6 +1243,120 @@ class ComponentStats : public StatsBase {
            stats_.removeByHandle_.throughput_.calls_ +
            stats_.writeBack_.throughput_.calls_ +
            stats_.release_.throughput_.calls_;
+  }
+};
+
+// Stats of the sync_kv stressor: hits, value checks and exceptions counted by
+// the stressor, latencies measured around each call (with
+// --report_api_latency), and the counters the SyncKVCache implementation
+// reports.
+class SyncKVStats : public StatsBase {
+ public:
+  uint64_t gets{0};
+  uint64_t getMisses{0};
+  uint64_t valueMismatches{0};
+  uint64_t exceptions{0};
+  std::map<std::string, double> counters;
+  std::vector<std::pair<std::string, util::PercentileStats::Estimates>>
+      latencies;
+
+  // Latency percentiles cannot be added, so the sum has none.
+  SyncKVStats& operator+=(const StatsBase& otherBase) override {
+    const auto& other = otherBase.as<SyncKVStats>();
+    gets += other.gets;
+    getMisses += other.getMisses;
+    valueMismatches += other.valueMismatches;
+    exceptions += other.exceptions;
+    for (const auto& [name, value] : other.counters) {
+      counters[name] += value;
+    }
+    latencies.clear();
+    return *this;
+  }
+
+  std::string progress(const StatsBase& prevStats) const override {
+    auto it = counters.find("items");
+    return fmt::format("{} items in cache. Hit Ratio {:6.2f}%.",
+                       formatCounter(it == counters.end() ? 0 : it->second),
+                       getHitRatios(prevStats).at("overall"));
+  }
+
+  void render(std::ostream& out) const override {
+    out << "== Sync KV Stats ==\n";
+    out << fmt::format("Hit Ratio     : {:6.2f}%\n", hitRatio(gets, getMisses));
+    for (const auto& [name, value] : counters) {
+      out << fmt::format("{:14}: {}\n", name, formatCounter(value));
+    }
+    for (const auto& [op, latency] : latencies) {
+      renderLatency(out, op, latency);
+    }
+    if (valueMismatches > 0) {
+      out << fmt::format("Value mismatches: {}\n", valueMismatches);
+    }
+    if (exceptions > 0) {
+      out << fmt::format("Exceptions: {}\n", exceptions);
+    }
+  }
+
+  void render(const StatsBase& prevStats, std::ostream& out) const override {
+    out << fmt::format("Hit Ratio: {:6.2f}%\n",
+                       getHitRatios(prevStats).at("overall"));
+  }
+
+  void render(folly::UserCounters& out) const override {
+    out["hit_rate"] = static_cast<int64_t>(hitRatio(gets, getMisses) * 100);
+    out["value_mismatches"] = static_cast<int64_t>(valueMismatches);
+    out["exceptions"] = static_cast<int64_t>(exceptions);
+    for (const auto& [name, value] : counters) {
+      out[name] = static_cast<int64_t>(value);
+    }
+  }
+
+  std::map<std::string, double> getHitRatios(
+      const StatsBase& prevStatsBase) const override {
+    const auto& prev = prevStatsBase.as<SyncKVStats>();
+    return {
+        {"overall", hitRatio(gets - prev.gets, getMisses - prev.getMisses)}};
+  }
+
+  bool renderIsTestPassed(std::ostream& out) const override {
+    if (valueMismatches > 0) {
+      out << fmt::format("{} values did not match their key\n",
+                         valueMismatches);
+    }
+    if (exceptions > 0) {
+      out << fmt::format("{} operations threw and stopped the test\n",
+                         exceptions);
+    }
+    return valueMismatches == 0 && exceptions == 0;
+  }
+
+ private:
+  static std::string formatCounter(double value) {
+    if (value >= 0 && value < 1e15 && value == std::floor(value)) {
+      return fmt::format("{}", static_cast<uint64_t>(value));
+    }
+    return fmt::format("{:.3f}", value);
+  }
+
+  // Progress snapshots taken while gets are in flight can see more misses than
+  // gets.
+  static double hitRatio(uint64_t gets, uint64_t misses) {
+    return misses >= gets ? 0.0
+                          : 100.0 * static_cast<double>(gets - misses) /
+                                static_cast<double>(gets);
+  }
+
+  static void renderLatency(std::ostream& out,
+                            const std::string& op,
+                            const util::PercentileStats::Estimates& latency) {
+    const auto label = fmt::format("{} latency", op);
+    for (const auto& [pct, value] :
+         {std::pair{"p50", latency.p50}, std::pair{"p90", latency.p90},
+          std::pair{"p99", latency.p99}, std::pair{"p999", latency.p999},
+          std::pair{"p9999", latency.p9999}, std::pair{"p100", latency.p100}}) {
+      out << fmt::format("{:20} {:8} : {:>10} ns\n", label, pct, value);
+    }
   }
 };
 
