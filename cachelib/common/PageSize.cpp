@@ -200,7 +200,7 @@ bool isAddressLine(folly::StringPiece line) {
       continue;
     }
 
-    value = folly::skipWhitespace(value);
+    value = folly::ltrimWhitespace(value);
 
     folly::StringPiece sizeVal;
     folly::StringPiece unitVal;
