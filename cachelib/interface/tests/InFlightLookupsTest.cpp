@@ -531,9 +531,9 @@ CO_TYPED_TEST(ReadHandleCloneComponentTest,
   const std::string replacementValue = "replacement value";
   const auto creationTime = facebook::cachelib::util::getCurrentTimeSec();
   constexpr uint32_t ttlSecs = 3600;
-  CO_ASSERT_TRUE((co_await insertLookupTestValue(component, key, value,
-                                                 creationTime, ttlSecs))
-                     .hasValue());
+  const auto inserted = co_await insertLookupTestValue(component, key, value,
+                                                       creationTime, ttlSecs);
+  CO_ASSERT_TRUE(inserted.hasValue());
 
   std::array<std::optional<ReadHandle>, 2> clones;
   {
@@ -566,9 +566,9 @@ CO_TYPED_TEST(ReadHandleCloneComponentTest,
     auto removed = co_await component.remove(key);
     CO_ASSERT_TRUE(removed.hasValue());
     EXPECT_TRUE(removed.value());
-    CO_ASSERT_TRUE(
-        (co_await insertLookupTestValue(component, key, replacementValue))
-            .hasValue());
+    const auto insertedReplacement =
+        co_await insertLookupTestValue(component, key, replacementValue);
+    CO_ASSERT_TRUE(insertedReplacement.hasValue());
     auto replacement = co_await component.find(key);
     CO_ASSERT_TRUE(replacement.hasValue());
     CO_ASSERT_TRUE(replacement.value());
@@ -606,8 +606,8 @@ CO_TYPED_TEST(ReadHandleCloneComponentTest,
   for (size_t firstReleased : {0u, 1u}) {
     const std::string key = "independent_release";
     const std::string value = "clone value";
-    CO_ASSERT_TRUE(
-        (co_await insertLookupTestValue(component, key, value)).hasValue());
+    const auto inserted = co_await insertLookupTestValue(component, key, value);
+    CO_ASSERT_TRUE(inserted.hasValue());
     std::array<std::optional<ReadHandle>, 2> clones;
     {
       auto found = co_await component.find(key);
@@ -632,7 +632,8 @@ CO_TYPED_TEST(ReadHandleCloneComponentTest,
     clones[firstReleased].reset();
     auto& retained = clones[1 - firstReleased];
     EXPECT_EQ(readLookupTestValue(*retained), value);
-    EXPECT_TRUE((co_await component.remove(std::move(*retained))).hasValue());
+    const auto removed = co_await component.remove(std::move(*retained));
+    EXPECT_TRUE(removed.hasValue());
     retained.reset();
     auto missing = co_await component.find(key);
     CO_ASSERT_TRUE(missing.hasValue());
@@ -645,9 +646,9 @@ CO_TYPED_TEST(ReadHandleCloneComponentTest, EmptyClonePreservesKeyAndMetadata) {
   const std::string key = "empty_clone";
   const auto creationTime = facebook::cachelib::util::getCurrentTimeSec();
   constexpr uint32_t ttlSecs = 3600;
-  CO_ASSERT_TRUE((co_await insertLookupTestValue(component, key, "",
-                                                 creationTime, ttlSecs))
-                     .hasValue());
+  const auto inserted =
+      co_await insertLookupTestValue(component, key, "", creationTime, ttlSecs);
+  CO_ASSERT_TRUE(inserted.hasValue());
   std::optional<ReadHandle> retained;
   {
     auto found = co_await component.find(key);
@@ -671,8 +672,8 @@ CO_TYPED_TEST(ReadHandleCloneComponentTest, ConcurrentClonesPreserveSource) {
   const std::string key = "concurrent_clones";
   const std::string value(256, 'v');
   constexpr size_t iterations = 64;
-  CO_ASSERT_TRUE(
-      (co_await insertLookupTestValue(component, key, value)).hasValue());
+  const auto inserted = co_await insertLookupTestValue(component, key, value);
+  CO_ASSERT_TRUE(inserted.hasValue());
   {
     auto found = co_await component.find(key);
     CO_ASSERT_TRUE(found.hasValue());
@@ -726,7 +727,8 @@ CO_TYPED_TEST(ReadHandleCloneComponentTest, ConcurrentClonesPreserveSource) {
       EXPECT_EQ(lifecycleCount(), countBefore + threads.size() * iterations);
     }
   }
-  EXPECT_TRUE((co_await component.remove(key)).hasValue());
+  const auto removed = co_await component.remove(key);
+  EXPECT_TRUE(removed.hasValue());
 }
 
 namespace {
