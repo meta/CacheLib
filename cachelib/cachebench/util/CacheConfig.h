@@ -268,6 +268,10 @@ struct CacheConfig : public JSONConfig {
   // disabled when value is 0
   uint32_t navyAdmissionWriteRateMB{0};
 
+  // max write rate of the dynamic random admission policy. 0 keeps the
+  // policy's default (160 MB/s), which caps navyAdmissionWriteRateMB.
+  uint32_t navyAdmissionMaxWriteRateMB{0};
+
   // maximum pending inserts before rejecting new inserts.
   uint32_t navyMaxConcurrentInserts{1000000};
 

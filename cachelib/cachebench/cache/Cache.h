@@ -973,8 +973,12 @@ Cache<Allocator>::Cache(const CacheConfig& config,
     }
 
     if (config_.navyAdmissionWriteRateMB > 0) {
-      nvmConfig.navyConfig.enableDynamicRandomAdmPolicy().setAdmWriteRate(
-          config_.navyAdmissionWriteRateMB * MB);
+      auto& apConfig =
+          nvmConfig.navyConfig.enableDynamicRandomAdmPolicy().setAdmWriteRate(
+              config_.navyAdmissionWriteRateMB * MB);
+      if (config_.navyAdmissionMaxWriteRateMB > 0) {
+        apConfig.setMaxWriteRate(config_.navyAdmissionMaxWriteRateMB * MB);
+      }
     }
     nvmConfig.navyConfig.setMaxConcurrentInserts(
         config_.navyMaxConcurrentInserts);
