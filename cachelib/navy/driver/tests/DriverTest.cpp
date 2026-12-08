@@ -974,10 +974,14 @@ TEST(Driver, EstimateWriteSize) {
 
   auto driver = std::make_unique<Driver>(std::move(config));
 
-  EXPECT_EQ(driver->estimateWriteSize(makeHK(key0), smallValue0.view()), 1);
-  EXPECT_EQ(driver->estimateWriteSize(makeHK(key0), largeValue0.view()), 2);
-  EXPECT_EQ(driver->estimateWriteSize(makeHK(key1), smallValue1.view()), 3);
-  EXPECT_EQ(driver->estimateWriteSize(makeHK(key1), largeValue1.view()), 4);
+  auto estimate = [&driver](const char* key, const Buffer& value) {
+    return driver->estimateWriteSize(makeHK(key), value.view(),
+                                     driver->selectEnginePair(makeHK(key)));
+  };
+  EXPECT_EQ(estimate(key0, smallValue0), 1);
+  EXPECT_EQ(estimate(key0, largeValue0), 2);
+  EXPECT_EQ(estimate(key1, smallValue1), 3);
+  EXPECT_EQ(estimate(key1, largeValue1), 4);
 }
 
 // Different comibnations of engine pairs.

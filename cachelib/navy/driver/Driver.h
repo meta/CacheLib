@@ -187,9 +187,14 @@ class Driver final : public AbstractCache {
   Driver(Config&& config, ValidConfigTag);
 
   void updateLookupStats(Status status) const;
-  bool admissionTest(HashedKey hk, BufferView value) const;
-  // estimate the size written to device if the parcel is written.
-  uint64_t estimateWriteSize(HashedKey hk, BufferView value) const;
+  bool admissionTest(HashedKey hk,
+                     BufferView value,
+                     size_t enginePairIndex) const;
+  // estimate the size written to device if the parcel is written to engine
+  // pair @enginePairIndex.
+  uint64_t estimateWriteSize(HashedKey hk,
+                             BufferView value,
+                             size_t enginePairIndex) const;
   size_t selectEnginePair(HashedKey hk) const;
 
   const uint32_t maxConcurrentInserts_{};

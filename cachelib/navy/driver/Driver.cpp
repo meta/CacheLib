@@ -106,9 +106,11 @@ bool Driver::couldExist(HashedKey hk) {
   return enginePairs_[selectEnginePair(hk)].couldExist(hk);
 }
 
-uint64_t Driver::estimateWriteSize(HashedKey hk, BufferView value) const {
+uint64_t Driver::estimateWriteSize(HashedKey hk,
+                                   BufferView value,
+                                   size_t enginePairIndex) const {
   return useEstimatedWriteSize_
-             ? enginePairs_[selectEnginePair(hk)].estimateWriteSize(hk, value)
+             ? enginePairs_[enginePairIndex].estimateWriteSize(hk, value)
              : hk.key().size() + value.size();
 }
 
@@ -133,12 +135,14 @@ Status Driver::insert(HashedKey key,
   return cbStatus;
 }
 
-bool Driver::admissionTest(HashedKey hk, BufferView value) const {
+bool Driver::admissionTest(HashedKey hk,
+                           BufferView value,
+                           size_t enginePairIndex) const {
   size_t parcelSize = hk.key().size() + value.size();
-  auto enginePairIndex = selectEnginePair(hk);
 
   if (!admissionPolicy_ ||
-      admissionPolicy_->accept(hk, value, estimateWriteSize(hk, value))) {
+      admissionPolicy_->accept(hk, value,
+                               estimateWriteSize(hk, value, enginePairIndex))) {
     // Reserve each limit before checking it, so concurrent inserts can't
     // exceed it, and give the reservation back on reject.
     auto currConcurrentInserts = concurrentInserts_.add_fetch(1);
@@ -180,11 +184,11 @@ Status Driver::insertAsync(HashedKey hk,
                            uint8_t poolId,
                            uint32_t expiryTime,
                            uint32_t lastAccessTimeSecs) {
+  const auto enginePairIndex = selectEnginePair(hk);
   if (hk.key().size() > maxKeySize_) {
     rejectedCount_.inc();
     rejectedBytes_.add(hk.key().size() + value.size());
 
-    auto enginePairIndex = selectEnginePair(hk);
     if (rejectedCountByEngine_.size() > enginePairIndex) {
       rejectedCountByEngine_[enginePairIndex].inc();
     }
@@ -195,11 +199,11 @@ Status Driver::insertAsync(HashedKey hk,
     return Status::Rejected;
   }
 
-  if (!admissionTest(hk, value)) {
+  if (!admissionTest(hk, value, enginePairIndex)) {
     return Status::Rejected;
   }
 
-  enginePairs_[selectEnginePair(hk)].scheduleInsert(
+  enginePairs_[enginePairIndex].scheduleInsert(
       hk, value,
       [this, totalSize = hk.key().size() + value.size(),
        cb = std::move(cb)](Status s, HashedKey hashedKey) mutable {
