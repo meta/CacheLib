@@ -134,23 +134,22 @@ Status Driver::insert(HashedKey key,
 }
 
 bool Driver::admissionTest(HashedKey hk, BufferView value) const {
-  // If this parcel makes our memory above the limit, we reject it and
-  // revert back increment we made. We can't split check and increment!
-  // We can't check value before - it will over admit things. Same with
-  // concurrent inserts.
   size_t parcelSize = hk.key().size() + value.size();
-  auto currParcelMemory = parcelMemory_.add_fetch(parcelSize);
-  auto currConcurrentInserts = concurrentInserts_.add_fetch(1);
   auto enginePairIndex = selectEnginePair(hk);
 
   if (!admissionPolicy_ ||
       admissionPolicy_->accept(hk, value, estimateWriteSize(hk, value))) {
+    // Reserve each limit before checking it, so concurrent inserts can't
+    // exceed it, and give the reservation back on reject.
+    auto currConcurrentInserts = concurrentInserts_.add_fetch(1);
     if (currConcurrentInserts <= maxConcurrentInserts_) {
+      auto currParcelMemory = parcelMemory_.add_fetch(parcelSize);
       if (currParcelMemory <= maxParcelMemory_) {
         acceptedCount_.inc();
         acceptedBytes_.add(parcelSize);
         return true;
       } else {
+        parcelMemory_.sub(parcelSize);
         rejectedParcelMemoryCount_.inc();
         if (rejectedParcelMemoryCountByEngine_.size() > enginePairIndex) {
           rejectedParcelMemoryCountByEngine_[enginePairIndex].inc();
@@ -162,6 +161,7 @@ bool Driver::admissionTest(HashedKey hk, BufferView value) const {
         rejectedConcurrentInsertsCountByEngine_[enginePairIndex].inc();
       }
     }
+    concurrentInserts_.dec();
   }
   rejectedCount_.inc();
   rejectedBytes_.add(parcelSize);
@@ -171,11 +171,6 @@ bool Driver::admissionTest(HashedKey hk, BufferView value) const {
   if (rejectedBytesByEngine_.size() > enginePairIndex) {
     rejectedBytesByEngine_[enginePairIndex].add(parcelSize);
   }
-
-  // Revert counter modifications. Remember, can't assign back atomic.
-  concurrentInserts_.dec();
-  parcelMemory_.sub(parcelSize);
-
   return false;
 }
 
