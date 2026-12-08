@@ -253,7 +253,7 @@ void SparseMapIndex::reset() {
     auto lock = std::lock_guard{getMutexOfBucketMap(i)};
     bucketMaps_[i].clear();
   }
-  unAccessedItems_.set(0);
+  unAccessedItems_.setTotal(0);
 }
 
 size_t SparseMapIndex::computeSize() const {

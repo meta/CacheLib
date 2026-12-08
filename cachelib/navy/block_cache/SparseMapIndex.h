@@ -221,7 +221,7 @@ class SparseMapIndex : public Index {
   std::unique_ptr<Map[]> bucketMaps_;
 
   mutable util::PercentileStats hitsEstimator_{kQuantileWindowSize};
-  mutable AtomicCounter unAccessedItems_;
+  mutable TLCounter unAccessedItems_;
 
 // For unit tests private member access
 #ifdef SparseMapIndex_TEST_FRIENDS
