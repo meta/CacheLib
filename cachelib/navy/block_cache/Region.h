@@ -18,6 +18,8 @@
 
 #include <folly/fibers/TimedMutex.h>
 
+#include <atomic>
+
 #include "cachelib/common/ConditionVariable.h"
 #include "cachelib/common/Profiled.h"
 #include "cachelib/navy/block_cache/Types.h"
@@ -191,10 +193,10 @@ class Region {
   // Checks whether the region's buffer is cleaned up.
   bool isCleanedupLocked() const { return (flags_ & kCleanedup) != 0; }
 
-  // Check if this region is being reclaimed
+  // Check if this region is being reclaimed. Doesn't take lock_, so the result
+  // can be stale; use it for stats only.
   bool isBeingReclaimed() const {
-    std::lock_guard l{lock_};
-    return (flags_ & kBeingReclaimed) != 0;
+    return (flags_.load(std::memory_order_relaxed) & kBeingReclaimed) != 0;
   }
 
   // Returns the number of active writers using the region.
@@ -225,7 +227,7 @@ class Region {
 
   RelAddress allocateLocked(uint32_t size);
 
-  static constexpr uint32_t kBlockAccess{1u << 0};
+  static constexpr uint16_t kBlockAccess{1u << 0};
   static constexpr uint16_t kPinned{1u << 1};
   static constexpr uint16_t kFlushPending{1u << 2};
   static constexpr uint16_t kFlushed{1u << 3};
@@ -236,7 +238,9 @@ class Region {
   const uint64_t regionSize_{0};
 
   uint16_t priority_{0};
-  uint16_t flags_{0};
+  // Modified only under lock_. Atomic so isBeingReclaimed() can read it
+  // without lock_.
+  std::atomic<uint16_t> flags_{0};
   uint32_t activePhysReaders_{0};
   uint32_t activeInMemReaders_{0};
   uint32_t activeWriters_{0};
