@@ -62,7 +62,8 @@ class BlockCache final : public Engine {
     // the persisted format and requires a cold cache when changing modes.
     ChecksumType checksumType{ChecksumType::Crc32};
     // Offload value CRC32C and write copies to DSA, with CRC32C CPU fallback.
-    // Requires checksum=true and checksumType=Crc32c.
+    // Requires checksum=true and checksumType=Crc32c. Set it from
+    // verifyChecksumOffload(), which also initializes DTO.
     bool checksumOffload{false};
     // Minimum value size in bytes for fused copy/checksum offload.
     uint32_t checksumOffloadMinSize{16384};

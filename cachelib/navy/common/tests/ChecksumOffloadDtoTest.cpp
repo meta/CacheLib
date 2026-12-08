@@ -15,6 +15,7 @@
  */
 
 #include <dto.h>
+#include <dto_deferred_init.h>
 #include <folly/Function.h>
 #include <folly/fibers/FiberManagerMap.h>
 #include <folly/io/async/EventBase.h>
@@ -52,6 +53,8 @@ static_assert(sizeof(FakeOperation) <= sizeof(dto_async_op));
 static_assert(alignof(FakeOperation) <= alignof(dto_async_op));
 
 struct FakeBackend {
+  bool initializeSucceeds{true};
+  unsigned int initializationRequests{0};
   bool refuseSubmission{false};
   bool failCompletion{false};
   bool waitBlocks{false};
@@ -90,6 +93,12 @@ FakeOperation& operation(dto_async_op* op) {
 } // namespace
 
 extern "C" {
+int __wrap_dto_initialize() {
+  auto& backend = fakeBackend();
+  ++backend.initializationRequests;
+  return backend.initializeSucceeds;
+}
+
 int __real_timerfd_create(int clockId, int flags);
 int __real_timerfd_settime(int fd,
                            int flags,
@@ -404,10 +413,22 @@ TEST_F(ChecksumOffloadDtoTest,
   EXPECT_FALSE(verifyChecksumOffload("BlockCache", ChecksumType::Crc32));
   EXPECT_FALSE(
       verifyChecksumOffload("BlockCache", ChecksumType::Crc32c, false));
-  // Rejected before the self-check submits anything to the device.
+  EXPECT_EQ(0u, fakeBackend().initializationRequests);
   EXPECT_EQ(0u, fakeBackend().submissions);
 
   EXPECT_TRUE(verifyChecksumOffload("BlockCache", ChecksumType::Crc32c));
+  EXPECT_EQ(1u, fakeBackend().initializationRequests);
+  EXPECT_EQ(2u, fakeBackend().completions);
+}
+
+TEST_F(ChecksumOffloadDtoTest, FailedInitializationSkipsDeviceProbes) {
+  fakeBackend().initializeSucceeds = false;
+
+  EXPECT_FALSE(verifyChecksumOffload("BlockCache", ChecksumType::Crc32c));
+  EXPECT_FALSE(copyOffloadSelfCheck());
+
+  EXPECT_EQ(2u, fakeBackend().initializationRequests);
+  EXPECT_EQ(0u, fakeBackend().submissions);
 }
 
 TEST_F(ChecksumOffloadDtoTest, FlushCopyOffloadIsForwardedFromNavyConfig) {
@@ -430,6 +451,7 @@ TEST_F(ChecksumOffloadDtoTest, FlushCopyOffloadIsForwardedFromNavyConfig) {
           false /* itemDestructorEnabled */);
       ASSERT_NE(nullptr, cache);
       const auto expectedProbes = enabled && !directFlush ? 1u : 0u;
+      EXPECT_EQ(expectedProbes, fakeBackend().initializationRequests);
       EXPECT_EQ(expectedProbes, fakeBackend().submissions);
       EXPECT_EQ(expectedProbes, fakeBackend().completions);
     }

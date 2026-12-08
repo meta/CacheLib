@@ -157,6 +157,10 @@ bool checksumOffloadSupported();
 // that the fused copy is faithful. Returns true iff offload is usable and
 // consistent; returns false when built without DTO support. Callers should
 // enable offload only if this returns true.
+//
+// This, verifyChecksumOffload() and copyOffloadSelfCheck() are also what
+// initializes DTO when it defers initialization (Buck builds). Until one of
+// them runs, every AsyncChecksumOp operation runs on the CPU.
 bool checksumOffloadSelfCheck();
 
 // Returns whether @engine can offload checksums: false, with a warning, if

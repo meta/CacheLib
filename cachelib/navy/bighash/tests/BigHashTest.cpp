@@ -25,6 +25,7 @@
 #include "cachelib/navy/driver/Driver.h"
 #include "cachelib/navy/testing/BufferGen.h"
 #include "cachelib/navy/testing/Callbacks.h"
+#include "cachelib/navy/testing/DtoTestEnvironment.h"
 #include "cachelib/navy/testing/MockDevice.h"
 #include "cachelib/navy/testing/SeqPoints.h"
 
@@ -37,6 +38,9 @@ using testing::StrictMock;
 
 namespace facebook::cachelib::navy::tests {
 namespace {
+[[maybe_unused]] const auto* const kDtoTestEnvironment =
+    ::testing::AddGlobalTestEnvironment(new DtoTestEnvironment);
+
 void setLayout(BigHash::Config& config, uint32_t bs, uint32_t numBuckets) {
   config.bucketSize = bs;
   config.cacheSize = uint64_t{bs} * numBuckets;

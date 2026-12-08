@@ -15,6 +15,7 @@
  */
 
 #include <dto.h>
+#include <dto_deferred_init.h>
 #include <gtest/gtest.h>
 
 namespace facebook::cachelib::navy::tests {
@@ -28,6 +29,7 @@ void expectLinked(Function function) {
 }
 
 TEST(DtoLink, ExplicitAsyncApi) {
+  expectLinked(&dto_initialize);
   expectLinked(&dto_submit_memcpy);
   expectLinked(&dto_submit_crc);
   expectLinked(&dto_submit_memcpy_crc);

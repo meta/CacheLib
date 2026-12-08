@@ -72,7 +72,8 @@ class BigHash final : public Engine, folly::NonCopyableNonMovable {
     // available. Most beneficial with large buckets (16KB+), where the bloom
     // filter rebuild overlaps with the accelerator computing the checksum.
     // Requires checksumType == ChecksumType::Crc32c. Uses software
-    // CRC32C when built without DTO support or DSA is unavailable.
+    // CRC32C when built without DTO support or DSA is unavailable. Set it
+    // from verifyChecksumOffload(), which also initializes DTO.
     bool checksumOffload{false};
     // Minimum bucketSize in bytes for checksum offload. Smaller buckets use
     // software CRC32C.

@@ -25,9 +25,13 @@
 
 #include "cachelib/navy/common/ChecksumOffload.h"
 #include "cachelib/navy/common/Hash.h"
+#include "cachelib/navy/testing/DtoTestEnvironment.h"
 
 namespace facebook::cachelib::navy::tests {
 namespace {
+[[maybe_unused]] const auto* const kDtoTestEnvironment =
+    ::testing::AddGlobalTestEnvironment(new DtoTestEnvironment);
+
 std::vector<uint8_t> randomBytes(size_t size, uint32_t seed) {
   std::mt19937 gen{seed};
   std::vector<uint8_t> bytes(size);

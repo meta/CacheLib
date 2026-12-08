@@ -16,6 +16,11 @@ device configuration, so set up the work queues before starting the cache.
   only shared work queues.
 - `block_on_fault=1` on every work queue the cache uses.
 
+In Buck builds, Navy initializes DTO only when it probes a requested offload
+path at startup. A build with DTO linked but no offload requested does not open
+DSA work queues. CMake builds use the installed DTO library's initialization
+behavior.
+
 ## Block-on-fault
 
 Navy submits DSA operations with DTO's block-on-fault flag. On a work queue

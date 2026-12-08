@@ -35,6 +35,9 @@
 
 #ifdef CACHELIB_BUILD_WITH_DTO
 #include <dto.h>
+#ifdef CACHELIB_DTO_DEFERRED_INIT
+#include <dto_deferred_init.h>
+#endif
 #include <folly/Indestructible.h>
 #include <folly/fibers/Baton.h>
 #include <folly/fibers/EventBaseLoopController.h>
@@ -104,10 +107,9 @@ unsigned int dtoFlags(bool cacheControl) {
  * spin, so handing it the wait actually idles the core. None of DTO's wait
  * methods parks today (busypoll, umwait, tpause and yield all keep the
  * thread), so this is 0 and the loops below pause-poll; a wait method that
- * does park would be used without changes here. Not cached: dto_wait_blocks()
- * reads a global that DTO's lazy init sets on the first submit, and a call
- * before that (a stats read, a test) would otherwise pin "does not block" for
- * the life of the process. The read is a single load. */
+ * does park would be used without changes here. Not cached: DTO reads its wait
+ * method when it initializes, which can come after a first call (a stats read,
+ * a test). The read is a single load. */
 bool dtoWaitBlocks() { return dto_wait_blocks() != 0; }
 
 struct PollWakeup final : folly::TimerFDTimeoutManager::Callback {
@@ -371,8 +373,28 @@ CopyLargeWaitStats getChecksumWaitStats() {
   return st;
 }
 
+namespace {
+
+bool ensureOffloadBackend() {
+#ifdef CACHELIB_DTO_DEFERRED_INIT
+  if (dto_initialize() != 0) {
+    return true;
+  }
+  // NOLINTNEXTLINE(facebook-hte-DetailCall): public logging macro
+  XLOG_FIRST_N(WARN, 1)
+      << "DTO found no usable DSA work queue, so offload stays on the CPU. "
+         "Check DTO_WQ_LIST, access to /dev/dsa and DTO_USESTDC_CALLS; "
+         "DTO_LOG_LEVEL=1 makes DTO log the reason.";
+  return false;
+#else
+  return checksumOffloadSupported();
+#endif
+}
+
+} // namespace
+
 bool checksumOffloadSelfCheck() {
-  if (!checksumOffloadSupported()) {
+  if (!ensureOffloadBackend()) {
     return false;
   }
   // Exercise both operations on a buffer the size of a large value (explicit
@@ -461,7 +483,7 @@ bool verifyChecksumOffload(folly::StringPiece engine,
 }
 
 bool copyOffloadSelfCheck(size_t size) {
-  if (!checksumOffloadSupported()) {
+  if (!ensureOffloadBackend()) {
     return false;
   }
   const size_t probeSize = std::max<size_t>(size, 4096);
