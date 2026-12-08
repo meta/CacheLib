@@ -70,13 +70,13 @@ MemoryPool::MemoryPool(const serialization::MemoryPoolObject& object,
     : id_(*object.id()),
       maxSize_(*object.maxSize()),
       currSlabAllocSize_(*object.currSlabAllocSize()),
-      currAllocSize_(*object.currAllocSize()),
       slabAllocator_(alloc),
       acSizes_(createMcSizesFromSerialized(object)),
       ac_(createMcFromSerialized(object, getId(), alloc)),
       curSlabsAdvised_{static_cast<uint64_t>(*object.numSlabsAdvised())},
       nSlabResize_{static_cast<unsigned int>(*object.numSlabResize())},
-      nSlabRebalance_{static_cast<unsigned int>(*object.numSlabRebalance())} {
+      nSlabRebalance_{static_cast<unsigned int>(*object.numSlabRebalance())},
+      currAllocSize_(*object.currAllocSize()) {
   if (!slabAllocator_.isRestorable()) {
     throw std::logic_error(
         "Memory Pool can not be restored with this slab allocator");

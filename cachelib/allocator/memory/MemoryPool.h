@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <folly/lang/Align.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -412,10 +414,6 @@ class MemoryPool {
   // include the memory under freeSlabs_.
   std::atomic<size_t> currSlabAllocSize_{0};
 
-  // the current size of all allocations from this memory pool.
-  // currAllocSize_ <= currSlabSize_ <= maxSize_
-  std::atomic<size_t> currAllocSize_{0};
-
   // the allocator for slabs.
   SlabAllocator& slabAllocator_;
 
@@ -452,6 +450,13 @@ class MemoryPool {
   std::atomic<unsigned int> nSlabResize_{0};
   std::atomic<unsigned int> nSlabRebalance_{0};
   std::atomic<unsigned int> nSlabReleaseAborted_{0};
+
+  // the current size of all allocations from this memory pool.
+  // currAllocSize_ <= currSlabSize_ <= maxSize_
+  // Every allocate and free updates it, so it has its own cache line and its
+  // updates don't evict the fields above from other cores.
+  alignas(folly::hardware_destructive_interference_size)
+      std::atomic<size_t> currAllocSize_{0};
 
   static std::vector<uint32_t> createMcSizesFromSerialized(
       const serialization::MemoryPoolObject& object);
