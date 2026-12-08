@@ -151,6 +151,11 @@ class ChainedHashTable {
     // gets the bucket for the key by using the corresponding hash function.
     BucketId getBucket(Key k) const noexcept;
 
+    // prefetches the head slot of the bucket into cache for reading.
+    void prefetchBucket(BucketId bucket) const noexcept {
+      __builtin_prefetch(&hashTable_[bucket], 0, 3);
+    }
+
     // Call 'func' on each element in the given bucket.
     //
     // @param bucket  the bucket id to fetch.
@@ -1313,6 +1318,7 @@ template <typename T,
 typename T::Handle ChainedHashTable::Container<T, HookPtr, LockT>::find(
     Key key) const {
   const auto bucket = ht_.getBucket(key);
+  ht_.prefetchBucket(bucket);
   auto l = locks_.lockShared(bucket);
   return handleMaker_(ht_.findInBucket(key, bucket));
 }
