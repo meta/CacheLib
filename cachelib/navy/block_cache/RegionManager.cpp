@@ -113,6 +113,9 @@ RegionId RegionManager::evict() {
 }
 
 void RegionManager::touch(RegionId rid) {
+  if (!policyUsesTouch_) {
+    return;
+  }
   auto& region = getRegion(rid);
   XDCHECK_EQ(rid, region.id());
   if (!region.hasBuffer()) {

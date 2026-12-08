@@ -346,6 +346,7 @@ class RegionManager {
   const uint64_t baseOffset_{};
   Device& device_;
   const std::unique_ptr<EvictionPolicy> policy_;
+  const bool policyUsesTouch_{policy_->usesTouch()};
   std::unique_ptr<std::unique_ptr<Region>[]> regions_;
   mutable AtomicCounter externalFragmentation_;
 

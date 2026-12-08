@@ -129,6 +129,29 @@ TEST(RegionManager, ReclaimLru) {
   EXPECT_EQ(kRegion1.id(), rm->evict());
 }
 
+TEST(RegionManager, TouchSkipsPolicyThatDoesNotUseTouch) {
+  class NoTouchPolicy : public MockPolicy {
+   public:
+    using MockPolicy::MockPolicy;
+    bool usesTouch() const override { return false; }
+  };
+  constexpr uint32_t kNumRegions = 4;
+  constexpr uint32_t kRegionSize = 4 * 1024;
+  std::vector<uint32_t> hits(kNumRegions);
+  auto policy = std::make_unique<testing::NiceMock<NoTouchPolicy>>(&hits);
+  EXPECT_CALL(*policy, touch(testing::_)).Times(0);
+  auto device =
+      createMemoryDevice(kNumRegions * kRegionSize, nullptr /* encryption */);
+  auto rm = std::make_unique<RegionManager>(
+      kNumRegions, kRegionSize, 0, *device, 1, 1, 0,
+      RegionEvictCallback{[](RegionId, BufferView) { return 0; }},
+      RegionCleanupCallback{[](RegionId, BufferView) {}}, std::move(policy),
+      kNumRegions /* numInMemBuffers */, 0, kFlushRetryLimit,
+      true /* workerFlushAsync */);
+
+  rm->touch(kRegion0.id());
+}
+
 TEST(RegionManager, Recovery) {
   constexpr uint32_t kNumRegions = 4;
   constexpr uint32_t kRegionSize = 4 * 1024;

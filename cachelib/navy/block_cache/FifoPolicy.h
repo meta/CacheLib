@@ -49,6 +49,8 @@ class FifoPolicy final : public EvictionPolicy {
 
   void touch(RegionId /* rid */) override {}
 
+  bool usesTouch() const override { return false; }
+
   // Adds a new region to the queue for tracking.
   void track(const Region& region) override;
 
@@ -122,6 +124,8 @@ class SegmentedFifoPolicy final : public EvictionPolicy {
   ~SegmentedFifoPolicy() override = default;
 
   void touch(RegionId /* rid */) override {}
+
+  bool usesTouch() const override { return false; }
 
   // Adds a new region to the segments for tracking.
   void track(const Region& region) override;

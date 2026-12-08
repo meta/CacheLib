@@ -39,6 +39,9 @@ class EvictionPolicy {
   // Touches (record a hit) this region.
   virtual void touch(RegionId id) = 0;
 
+  // Returns false if touch() is a no-op, so callers can skip it.
+  virtual bool usesTouch() const { return true; }
+
   // Evicts a region and stops tracking.
   virtual RegionId evict() = 0;
 
