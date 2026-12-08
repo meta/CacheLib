@@ -135,6 +135,18 @@ Status Driver::insert(HashedKey key,
   return cbStatus;
 }
 
+void Driver::updateRejectedStats(size_t enginePairIndex,
+                                 size_t parcelSize) const {
+  rejectedCount_.inc();
+  rejectedBytes_.add(parcelSize);
+  if (rejectedCountByEngine_.size() > enginePairIndex) {
+    rejectedCountByEngine_[enginePairIndex].inc();
+  }
+  if (rejectedBytesByEngine_.size() > enginePairIndex) {
+    rejectedBytesByEngine_[enginePairIndex].add(parcelSize);
+  }
+}
+
 bool Driver::admissionTest(HashedKey hk,
                            BufferView value,
                            size_t enginePairIndex) const {
@@ -167,14 +179,7 @@ bool Driver::admissionTest(HashedKey hk,
     }
     concurrentInserts_.dec();
   }
-  rejectedCount_.inc();
-  rejectedBytes_.add(parcelSize);
-  if (rejectedCountByEngine_.size() > enginePairIndex) {
-    rejectedCountByEngine_[enginePairIndex].inc();
-  }
-  if (rejectedBytesByEngine_.size() > enginePairIndex) {
-    rejectedBytesByEngine_[enginePairIndex].add(parcelSize);
-  }
+  updateRejectedStats(enginePairIndex, parcelSize);
   return false;
 }
 
@@ -186,16 +191,7 @@ Status Driver::insertAsync(HashedKey hk,
                            uint32_t lastAccessTimeSecs) {
   const auto enginePairIndex = selectEnginePair(hk);
   if (hk.key().size() > maxKeySize_) {
-    rejectedCount_.inc();
-    rejectedBytes_.add(hk.key().size() + value.size());
-
-    if (rejectedCountByEngine_.size() > enginePairIndex) {
-      rejectedCountByEngine_[enginePairIndex].inc();
-    }
-    if (rejectedBytesByEngine_.size() > enginePairIndex) {
-      rejectedBytesByEngine_[enginePairIndex].add(hk.key().size() +
-                                                  value.size());
-    }
+    updateRejectedStats(enginePairIndex, hk.key().size() + value.size());
     return Status::Rejected;
   }
 

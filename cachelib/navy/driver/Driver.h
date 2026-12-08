@@ -187,6 +187,7 @@ class Driver final : public AbstractCache {
   Driver(Config&& config, ValidConfigTag);
 
   void updateLookupStats(Status status) const;
+  void updateRejectedStats(size_t enginePairIndex, size_t parcelSize) const;
   bool admissionTest(HashedKey hk,
                      BufferView value,
                      size_t enginePairIndex) const;
