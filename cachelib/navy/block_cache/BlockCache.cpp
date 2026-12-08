@@ -1541,17 +1541,17 @@ void BlockCache::initializeBlockCache() {
   allocator_.reset();
 
   // Reset counters
-  insertCount_.set(0);
-  lookupCount_.set(0);
-  removeCount_.set(0);
+  insertCount_.setTotal(0);
+  lookupCount_.setTotal(0);
+  removeCount_.setTotal(0);
   allocErrorCount_.set(0);
-  allocRetryCount_.set(0);
-  logicalWrittenCount_.set(0);
-  serializedWrittenCount_.set(0);
-  alignmentPaddingWrittenCount_.set(0);
-  holeCount_.set(0);
-  holeSizeTotal_.set(0);
-  usedSizeBytes_.set(0);
+  allocRetryCount_.setTotal(0);
+  logicalWrittenCount_.setTotal(0);
+  serializedWrittenCount_.setTotal(0);
+  alignmentPaddingWrittenCount_.setTotal(0);
+  holeCount_.setTotal(0);
+  holeSizeTotal_.setTotal(0);
+  usedSizeBytes_.setTotal(0);
 }
 
 uint64_t BlockCache::getCounters(const CounterVisitor& visitor) const {
@@ -1616,9 +1616,9 @@ uint64_t BlockCache::getCounters(const CounterVisitor& visitor) const {
   visitor("navy_bc_alignment_padding_written",
           alignmentPaddingWrittenCount_.get(),
           CounterVisitor::CounterType::RATE);
-  visitor("navy_bc_hole_count", holeCount_.get());
-  visitor("navy_bc_hole_bytes", holeSizeTotal_.get());
-  visitor("navy_bc_used_size_bytes", usedSizeBytes_.get());
+  visitor("navy_bc_hole_count", holeCount_.getGauge());
+  visitor("navy_bc_hole_bytes", holeSizeTotal_.getGauge());
+  visitor("navy_bc_used_size_bytes", usedSizeBytes_.getGauge());
   visitor("navy_bc_reinsertions", reinsertionCount_.get(),
           CounterVisitor::CounterType::RATE);
   visitor("navy_bc_reinsertion_bytes", reinsertionBytes_.get(),
@@ -1661,9 +1661,9 @@ void BlockCache::persist(RecordWriter& rw) {
   XLOG(INFO, "Starting block cache persist");
   auto config = config_;
   *config.allocAlignSize() = allocAlignSize_;
-  config.holeCount() = holeCount_.get();
-  config.holeSizeTotal() = holeSizeTotal_.get();
-  *config.usedSizeBytes() = usedSizeBytes_.get();
+  config.holeCount() = holeCount_.getGauge();
+  config.holeSizeTotal() = holeSizeTotal_.getGauge();
+  *config.usedSizeBytes() = usedSizeBytes_.getGauge();
   *config.reinsertionPolicyEnabled() = (reinsertionPolicy_ != nullptr);
   serializeProto(config, rw);
   regionManager_.persist(rw);
@@ -1694,9 +1694,9 @@ void BlockCache::tryRecover(RecordReader& rr) {
     XLOGF(ERR, "Recovery config: {}", configStr.c_str());
     throw std::invalid_argument("Recovery config does not match cache config");
   }
-  holeCount_.set(*config.holeCount());
-  holeSizeTotal_.set(*config.holeSizeTotal());
-  usedSizeBytes_.set(*config.usedSizeBytes());
+  holeCount_.setTotal(*config.holeCount());
+  holeSizeTotal_.setTotal(*config.holeSizeTotal());
+  usedSizeBytes_.setTotal(*config.usedSizeBytes());
   regionManager_.recover(rr);
   index_->recover(rr);
 }

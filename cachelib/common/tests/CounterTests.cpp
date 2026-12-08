@@ -94,6 +94,21 @@ TEST(AtomicCounter, FetchAddSub) {
   EXPECT_EQ(0, a.sub_fetch(1));
 }
 
+TEST(TLCounter, SetTotalSetsSumOverThreads) {
+  TLCounter a;
+  runInThreads(1, [&] { a.add(5); });
+  a.setTotal(2);
+  EXPECT_EQ(2, a.get());
+}
+
+TEST(TLCounter, GaugeClampsNegativeSum) {
+  TLCounter a;
+  a.sub(1);
+  EXPECT_EQ(0, a.getGauge());
+  a.add(3);
+  EXPECT_EQ(2, a.getGauge());
+}
+
 } // namespace tests
 } // namespace cachelib
 } // namespace facebook

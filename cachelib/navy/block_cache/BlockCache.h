@@ -623,42 +623,48 @@ class BlockCache final : public Engine {
   mutable OffloadStats crcOffloadStats_;
   OffloadStats copyCrcOffloadStats_;
 
-  // thread local counters in synchronized/critical path
+  // thread local counters in synchronized/critical path. Inserts, removes and
+  // reclaims update them from every writer and region manager thread, so a
+  // shared atomic would bounce its cache line between cores.
   mutable TLCounter lookupCount_;
   mutable TLCounter succLookupCount_;
   mutable TLCounter retryReadCount_;
-
-  // atomic counters in asynchronized path
-  mutable AtomicCounter insertCount_;
-  mutable AtomicCounter insertHashCollisionCount_;
-  mutable AtomicCounter succInsertCount_;
-  mutable AtomicCounter lookupFalsePositiveCount_;
-  mutable AtomicCounter lookupEntryHeaderChecksumErrorCount_;
-  mutable AtomicCounter lookupValueChecksumErrorCount_;
-  mutable AtomicCounter removeCount_;
-  mutable AtomicCounter succRemoveCount_;
-  mutable AtomicCounter evictionLookupMissCounter_;
-  mutable AtomicCounter evictionExpiredCount_;
-  mutable AtomicCounter allocErrorCount_;
-  mutable AtomicCounter allocRetryCount_;
-  mutable AtomicCounter logicalWrittenCount_;
+  mutable TLCounter insertCount_;
+  mutable TLCounter insertHashCollisionCount_;
+  mutable TLCounter succInsertCount_;
+  mutable TLCounter lookupFalsePositiveCount_;
+  mutable TLCounter removeCount_;
+  mutable TLCounter succRemoveCount_;
+  mutable TLCounter evictionLookupMissCounter_;
+  mutable TLCounter evictionExpiredCount_;
+  mutable TLCounter logicalWrittenCount_;
   // Bytes in serialized, allocation-aligned BlockCache slots, including the
   // value, key, EntryDesc, and alignment padding.
-  mutable AtomicCounter serializedWrittenCount_;
+  mutable TLCounter serializedWrittenCount_;
   // Subset of serializedWrittenCount_ consumed by padding added to satisfy
   // allocAlignSize_.
-  mutable AtomicCounter alignmentPaddingWrittenCount_;
+  mutable TLCounter alignmentPaddingWrittenCount_;
+  // Gauges. They are added to and subtracted from on different threads, so a
+  // thread's part can wrap, but the sum is exact once updates drain. Read
+  // them with getGauge(), since a live snapshot can come out negative.
   // TODO: deprecate hole count and hole size when we have
   //       confirmed usedSizeBytes is working correctly in prod
-  mutable AtomicCounter holeCount_;
-  mutable AtomicCounter holeSizeTotal_;
-  mutable AtomicCounter usedSizeBytes_;
+  mutable TLCounter holeCount_;
+  mutable TLCounter holeSizeTotal_;
+  mutable TLCounter usedSizeBytes_;
+  mutable TLCounter reinsertionCount_;
+  mutable TLCounter reinsertionBytes_;
+  mutable TLCounter removeAttemptCollisions_;
+  // Every writer bumps this on each retry while clean regions run out.
+  mutable TLCounter allocRetryCount_;
+
+  // atomic counters in asynchronized path
+  mutable AtomicCounter lookupEntryHeaderChecksumErrorCount_;
+  mutable AtomicCounter lookupValueChecksumErrorCount_;
+  mutable AtomicCounter allocErrorCount_;
   mutable AtomicCounter reinsertionErrorCount_;
-  mutable AtomicCounter reinsertionCount_;
-  mutable AtomicCounter reinsertionBytes_;
   mutable AtomicCounter reclaimEntryHeaderChecksumErrorCount_;
   mutable AtomicCounter reclaimValueChecksumErrorCount_;
-  mutable AtomicCounter removeAttemptCollisions_;
   mutable AtomicCounter cleanupEntryHeaderChecksumErrorCount_;
   mutable AtomicCounter cleanupValueChecksumErrorCount_;
   mutable AtomicCounter lookupForItemDestructorErrorCount_;

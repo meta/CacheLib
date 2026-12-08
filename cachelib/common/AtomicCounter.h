@@ -75,7 +75,20 @@ class TLCounter {
 
   uint64_t get() const { return val_.getSnapshot(); }
 
+  // For a counter that threads both add to and subtract from: get(), or 0 if
+  // the sum is negative. A snapshot taken while threads update the counter
+  // can see one thread's subtraction without another thread's earlier
+  // addition.
+  uint64_t getGauge() const {
+    const auto n = get();
+    return static_cast<int64_t>(n) < 0 ? 0 : n;
+  }
+
+  // Sets only the calling thread's part. setTotal() sets the sum.
   void set(uint64_t n) { val_.tlStats() = n; }
+
+  // Sets the sum over all threads. Must not race with updates.
+  void setTotal(uint64_t n) { add(n - get()); }
 
   uint64_t add_fetch(uint64_t) {
     throw std::runtime_error("add_fetch not supported");
