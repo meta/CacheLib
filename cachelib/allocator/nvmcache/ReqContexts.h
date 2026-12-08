@@ -119,15 +119,18 @@ class ContextMap {
   // caller is supposed to not refer to it anymore.
   void destroyContext(const T& ctx) {
     uintptr_t ctxKey = reinterpret_cast<uintptr_t>(&ctx);
+    // Destroyed after unlocking: the destructor frees the value, records the
+    // latency and, for a DelCtx, takes the tombstone lock.
+    std::unique_ptr<T> removed;
     std::unique_lock l{rwMutex_};
-    size_t numRemoved = map_.erase(ctxKey);
-    if (numRemoved != 1) {
-      throw std::invalid_argument(
-          fmt::format("Invalid {} state for {}, found {}",
-                      T::type(),
-                      ctx.key(),
-                      numRemoved));
+    auto it = map_.find(ctxKey);
+    if (it == map_.end()) {
+      throw std::invalid_argument(fmt::format(
+          "Invalid {} state for {}, found 0", T::type(), ctx.key()));
     }
+    removed = std::move(it->second);
+    map_.erase(it);
+    l.unlock();
   }
 
  private:
