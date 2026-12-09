@@ -18,6 +18,7 @@
 
 #include <fmt/format.h>
 #include <folly/CPortability.h>
+#include <folly/Function.h>
 #include <folly/Likely.h>
 #include <folly/Random.h>
 #include <folly/ScopeGuard.h>
@@ -291,6 +292,21 @@ class CacheAllocator : public CacheBase {
   // the replaced item.
   using PreRemoveCb =
       std::function<void(RemoveContext context, const Item& item)>;
+
+  // Owns admission state until eviction completes. Called after the item is
+  // unlinked from the access and MM containers, with neither lock held. The
+  // eviction still owns the item: the callback must finish using its bytes
+  // before returning and must not throw.
+  using EvictionCompletion = folly::Function<void(const Item&)>;
+
+  // Invoked for normal and slab-release evictions. Must call mark exactly
+  // once, synchronously, and coordinate admission with that call. An empty
+  // completion permits eviction without forwarding. A failed mark discards
+  // the completion. May run under an MM lock: must not throw, call cache APIs,
+  // or wait for a lock held across cache operations. Only the completion may
+  // retain admission state; neither the item nor mark may escape this call.
+  using EvictionAdmissionCb = std::function<EvictionCompletion(
+      const Item& item, const std::function<bool()>& mark)>;
 
   // holds information about removal, used in RemoveCb
   struct RemoveCbData {
@@ -2078,7 +2094,12 @@ class CacheAllocator : public CacheBase {
   // succeeded. After this call, the item is unlinked from Access and
   // MM Containers. The item is no longer marked as exclusive and it's
   // ref count is 0 - it's available for recycling.
-  void unlinkItemForEviction(Item& it);
+  void unlinkItemForEviction(Item& it,
+                             EvictionCompletion completion = {}) noexcept;
+
+  bool admitEviction(Item& item,
+                     const std::function<bool()>& mark,
+                     EvictionCompletion& completion) noexcept;
 
   // Implementation to find a suitable eviction from the container. The
   // two parameters together identify a single container.
@@ -4319,11 +4340,40 @@ CacheAllocator<CacheTrait>::createPutToken(Item& item) {
 }
 
 template <typename CacheTrait>
-void CacheAllocator<CacheTrait>::unlinkItemForEviction(Item& it) {
+bool CacheAllocator<CacheTrait>::admitEviction(
+    Item& item,
+    const std::function<bool()>& mark,
+    EvictionCompletion& completion) noexcept {
+  if (!config_.evictionAdmissionCb) {
+    return mark();
+  }
+  bool called = false;
+  bool marked = false;
+  completion = config_.evictionAdmissionCb(item, [&] {
+    XCHECK(!called) << "eviction admission must mark exactly once";
+    called = true;
+    marked = mark();
+    return marked;
+  });
+  XCHECK(called) << "eviction admission must mark exactly once";
+  if (!marked) {
+    completion = nullptr;
+  }
+  return marked;
+}
+
+template <typename CacheTrait>
+void CacheAllocator<CacheTrait>::unlinkItemForEviction(
+    Item& it, EvictionCompletion completion) noexcept {
   XDCHECK(it.isMarkedForEviction());
   XDCHECK_EQ(0u, it.getRefCount());
-  accessContainer_->remove(it, RemoveContext::kEviction, config_.preRemoveCb);
+  const bool removed = accessContainer_->remove(it, RemoveContext::kEviction,
+                                                config_.preRemoveCb);
   removeFromMMContainer(it);
+
+  if (removed && completion) {
+    completion(it);
+  }
 
   // Since we managed to mark the item for eviction we must be the only
   // owner of the item.
@@ -4338,6 +4388,7 @@ CacheAllocator<CacheTrait>::getNextCandidate(PoolId pid,
                                              ClassId cid,
                                              unsigned int& searchTries) {
   typename NvmCacheT::PutToken token;
+  EvictionCompletion completion;
   Item* toRecycle = nullptr;
   Item* candidate = nullptr;
   unsigned int searchLimit = config_.evictionSearchTries;
@@ -4356,7 +4407,8 @@ CacheAllocator<CacheTrait>::getNextCandidate(PoolId pid,
 
   mmContainer.withEvictionIterator([this, pid, cid, &candidate, &toRecycle,
                                     &searchTries, &mmContainer, &token,
-                                    searchLimit, tailTime](auto&& itr) {
+                                    &completion, searchLimit,
+                                    tailTime](auto&& itr) {
     if (!itr) {
       ++searchTries;
       (*stats_.evictionAttempts)[pid][cid].inc();
@@ -4386,7 +4438,7 @@ CacheAllocator<CacheTrait>::getNextCandidate(PoolId pid,
       typename NvmCacheT::PutToken putToken{};
       const bool evictToNvmCache = shouldWriteToNvmCache(*candidate_);
 
-      auto markForEviction = [&candidate_, this]() {
+      auto markItem = [&candidate_, this]() {
         auto markForEvictionResult = candidate_->markForEviction();
         if (markForEvictionResult != MarkForEvictionResult::kSuccess) {
           if (candidate_->hasChainedItem()) {
@@ -4410,6 +4462,10 @@ CacheAllocator<CacheTrait>::getNextCandidate(PoolId pid,
           return false;
         }
         return true;
+      };
+
+      auto markForEviction = [&] {
+        return admitEviction(*candidate_, markItem, completion);
       };
 
       if (evictToNvmCache) {
@@ -4475,7 +4531,7 @@ CacheAllocator<CacheTrait>::getNextCandidate(PoolId pid,
   XDCHECK(candidate);
   XDCHECK(candidate->isMarkedForEviction());
 
-  unlinkItemForEviction(*candidate);
+  unlinkItemForEviction(*candidate, std::move(completion));
 
   // track DRAM eviction and its result
   if (token.isValid() && shouldWriteToNvmCacheExclusive(*candidate)) {
@@ -6079,10 +6135,13 @@ void CacheAllocator<CacheTrait>::evictForSlabRelease(Item& item) {
 
   XDCHECK(evicted->isMoving());
   token = createPutToken(*evicted);
-  auto ret = evicted->markForEvictionWhenMoving();
+  EvictionCompletion completion;
+  auto ret = admitEviction(
+      *evicted, [&] { return evicted->markForEvictionWhenMoving(); },
+      completion);
   XDCHECK(ret);
   XDCHECK(!item.isMoving());
-  unlinkItemForEviction(*evicted);
+  unlinkItemForEviction(*evicted, std::move(completion));
   // wake up any readers that wait for the move to complete
   // it's safe to do now, as we have the item marked exclusive and
   // no other reader can be added to the waiters list

@@ -182,30 +182,70 @@ class CacheComponent {
   virtual CacheComponentStats getStats() const noexcept = 0;
 
  protected:
-  explicit CacheComponent(EvictionCallback evictionCallback)
-      : evictionCallback_(evictionCallback
-                              ? std::make_shared<const EvictionCallback>(
-                                    std::move(evictionCallback))
-                              : nullptr) {}
+  explicit CacheComponent(
+      EvictionCallback evictionCallback,
+      EvictionAdmissionCallback evictionAdmissionCallback = {})
+      : evictionCallbacks_(std::make_shared<EvictionCallbacks>(
+            EvictionCallbacks{std::move(evictionCallback),
+                              std::move(evictionAdmissionCallback)})) {}
 
   /**
-   * Report a live capacity eviction to the framework. Expired items are not
+   * Report a live capacity eviction to the observer. Expired items are not
    * reported.
    */
   void onEviction(const CacheItem& item) const noexcept {
-    onEviction(evictionCallback_, item);
+    onEviction(evictionCallbacks_, item);
   }
 
   /**
    * Create a move-safe adapter for implementation-specific eviction hooks.
    */
   EvictionCallback makeOnEvictionCallback() const {
-    if (!evictionCallback_) {
-      return {};
-    }
-    return [callback = evictionCallback_](const CacheItem& item) noexcept {
-      CacheComponent::onEviction(callback, item);
+    return [callbacks = evictionCallbacks_](const CacheItem& item) noexcept {
+      CacheComponent::onEviction(callbacks, item);
     };
+  }
+
+  /**
+   * Adapt source marking to framework admission and post-unlink observers.
+   */
+  EvictionAdmissionCallback makeEvictionAdmissionCallback() const {
+    return
+        [callbacks = evictionCallbacks_](
+            const CacheItem& item,
+            const std::function<bool()>& mark) noexcept -> EvictionCompletion {
+          bool marked = false;
+          EvictionCompletion completion;
+          if (callbacks->admission_ && !util::isExpired(item.getExpiryTime())) {
+            const std::function<bool()> recordMark = [&] {
+              marked = mark();
+              return marked;
+            };
+            completion = callbacks->admission_(item, recordMark);
+          } else {
+            marked = mark();
+          }
+          if (!marked || (!completion && !callbacks->observer_)) {
+            return {};
+          }
+          return [callbacks, completion = std::move(completion)](
+                     const CacheItem& evicted) mutable noexcept {
+            if (!util::isExpired(evicted.getExpiryTime())) {
+              if (completion) {
+                completion(evicted);
+              }
+              CacheComponent::onEviction(callbacks, evicted);
+            }
+          };
+        };
+  }
+
+  /**
+   * Install framework admission before operations can invoke eviction hooks.
+   */
+  void setFrameworkEvictionAdmissionCallback(
+      EvictionAdmissionCallback callback) {
+    evictionCallbacks_->admission_ = std::move(callback);
   }
 
   /**
@@ -232,18 +272,22 @@ class CacheComponent {
   static void* getInlineBuf(Handle& handle) noexcept { return handle.buf_; }
 
  private:
-  using SharedEvictionCallback = std::shared_ptr<const EvictionCallback>;
+  struct EvictionCallbacks {
+    EvictionCallback observer_;
+    EvictionAdmissionCallback admission_;
+  };
+  using SharedEvictionCallbacks = std::shared_ptr<EvictionCallbacks>;
 
-  static void onEviction(const SharedEvictionCallback& callback,
+  static void onEviction(const SharedEvictionCallbacks& callbacks,
                          const CacheItem& item) noexcept {
-    if (callback && !util::isExpired(item.getExpiryTime())) {
-      (*callback)(item);
+    if (callbacks->observer_ && !util::isExpired(item.getExpiryTime())) {
+      callbacks->observer_(item);
     }
   }
 
   // Shared storage keeps implementation-specific callback adapters valid when
   // a CacheComponent is moved.
-  SharedEvictionCallback evictionCallback_;
+  SharedEvictionCallbacks evictionCallbacks_;
 
   // ------------------------------ Interface ------------------------------ //
 
@@ -273,6 +317,7 @@ class CacheComponent {
 
   friend class Handle;
   friend class WriteHandle;
+  friend class Cache;
 };
 
 /**
@@ -283,8 +328,10 @@ class CacheComponentWithStats : public CacheComponent {
  public:
   explicit CacheComponentWithStats(
       EvictionCallback evictionCallback,
-      const CacheComponentStatsCollector::LatencySamplingConfig& config = {})
-      : CacheComponent(std::move(evictionCallback)),
+      const CacheComponentStatsCollector::LatencySamplingConfig& config = {},
+      EvictionAdmissionCallback evictionAdmissionCallback = {})
+      : CacheComponent(std::move(evictionCallback),
+                       std::move(evictionAdmissionCallback)),
         stats_(std::make_unique<CacheComponentStatsCollector>(config)) {}
 
   CacheComponentStats getStats() const noexcept override {

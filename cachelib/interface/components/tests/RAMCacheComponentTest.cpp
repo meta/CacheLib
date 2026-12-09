@@ -14,12 +14,19 @@
  * limitations under the License.
  */
 
+#include <folly/coro/BlockingWait.h>
 #include <folly/coro/GtestHelpers.h>
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <future>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "cachelib/allocator/CacheAllocator.h"
@@ -39,10 +46,13 @@ constexpr uint32_t kEvictionValueSize{7 * 1024};
 Result<RAMCacheComponent> createSmallRAMCache(
     EvictionCallback evictionCallback,
     facebook::cachelib::LruAllocator::ItemDestructor itemDestructor = {},
-    facebook::cachelib::LruAllocator::RemoveCb removeCallback = {}) {
+    facebook::cachelib::LruAllocator::RemoveCb removeCallback = {},
+    facebook::cachelib::LruAllocator::PreRemoveCb preRemoveCallback = {},
+    EvictionAdmissionCallback admissionCallback = {},
+    size_t poolSlabs = 1) {
   facebook::cachelib::LruAllocatorConfig config;
   config.setCacheName("RAMCacheComponentEvictionTest");
-  config.setCacheSize(2 * facebook::cachelib::Slab::kSize);
+  config.setCacheSize((poolSlabs + 1) * facebook::cachelib::Slab::kSize);
   config.defaultPoolRebalanceStrategy = nullptr;
   if (itemDestructor) {
     config.setItemDestructor(std::move(itemDestructor));
@@ -50,19 +60,22 @@ Result<RAMCacheComponent> createSmallRAMCache(
   if (removeCallback) {
     config.setRemoveCallback(std::move(removeCallback));
   }
+  if (preRemoveCallback) {
+    config.setPreRemoveCallback(std::move(preRemoveCallback));
+  }
 
   return RAMCacheComponent::create(
       std::move(config),
       RAMCacheComponent::PoolConfig{
           .name_ = "eviction_pool",
-          .size_ = facebook::cachelib::Slab::kSize,
+          .size_ = poolSlabs * facebook::cachelib::Slab::kSize,
           .allocSizes_ = std::set<uint32_t>{kEvictionAllocSize},
           .mmConfig_ = {},
           .ensureProvisionable_ = true,
       },
       RAMCacheComponent::PersistenceConfig::noPersistenceOrRecovery(),
-      RAMCacheComponent::LatencySamplingConfig{},
-      std::move(evictionCallback));
+      RAMCacheComponent::LatencySamplingConfig{}, std::move(evictionCallback),
+      std::move(admissionCallback));
 }
 
 class RAMCacheComponentTest : public ::testing::Test {
@@ -314,12 +327,199 @@ CO_TEST(RAMCacheComponentEvictionTest, IgnoresExplicitRemoval) {
   EXPECT_OK(cache->shutdown());
 }
 
-TEST(RAMCacheComponentEvictionTest, RejectsAllocatorRemoveCallback) {
-  EXPECT_ERROR(
-      createSmallRAMCache(
-          [](const CacheItem&) {}, {},
-          [](const facebook::cachelib::LruAllocator::RemoveCbData&) {}),
-      Error::Code::INVALID_CONFIG);
+class EvictionPause {
+ public:
+  void pause() {
+    std::unique_lock lock{mutex_};
+    entered_ = true;
+    cv_.notify_all();
+    EXPECT_TRUE(cv_.wait_for(lock, std::chrono::seconds(10),
+                             [&] { return released_; }));
+  }
+
+  bool waitUntilEntered() {
+    std::unique_lock lock{mutex_};
+    return cv_.wait_for(lock, std::chrono::seconds(5),
+                        [&] { return entered_; });
+  }
+
+  void release() {
+    std::lock_guard lock{mutex_};
+    released_ = true;
+    cv_.notify_all();
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool entered_{false};
+  bool released_{false};
+};
+
+enum class EvictionTrigger { Capacity, SlabRelease };
+
+class RAMCacheComponentAdmissionTest
+    : public ::testing::TestWithParam<EvictionTrigger> {
+ protected:
+  static void put(RAMCacheComponent& cache,
+                  const std::string& key,
+                  const std::string& value,
+                  uint32_t creationTime,
+                  uint32_t ttlSecs = 3600) {
+    auto allocated = ASSERT_OK(folly::coro::blockingWait(
+        cache.allocate(key, value.size(), creationTime, ttlSecs)));
+    std::memcpy(allocated.mutableData(), value.data(), value.size());
+    EXPECT_OK(folly::coro::blockingWait(
+        cache.insert(std::move(allocated).release())));
+  }
+
+  static void fill(RAMCacheComponent& cache, uint32_t creationTime) {
+    put(cache, "victim", std::string(kEvictionValueSize, 'v'), creationTime);
+    constexpr auto capacity =
+        facebook::cachelib::Slab::kSize / kEvictionAllocSize;
+    for (size_t i = 1; i < capacity; ++i) {
+      put(cache, "resident_" + std::to_string(i),
+          std::string(kEvictionValueSize, 'r'), creationTime);
+    }
+  }
+
+  void evict(RAMCacheComponent& cache) const {
+    if (GetParam() == EvictionTrigger::Capacity) {
+      put(cache, "pressure", std::string(kEvictionValueSize, 'p'),
+          facebook::cachelib::util::getCurrentTimeSec());
+    } else {
+      auto& allocator = cache.get();
+      const auto poolId = *allocator.getPoolIds().begin();
+      const auto classId =
+          allocator.getPool(poolId).getAllocationClassId(kEvictionAllocSize);
+      const void* hint = nullptr;
+      {
+        auto victim = allocator.find("victim");
+        ASSERT_TRUE(victim);
+        hint = victim.get();
+      }
+      allocator.releaseSlab(poolId, classId,
+                            facebook::cachelib::SlabReleaseMode::kRebalance,
+                            hint);
+    }
+  }
+};
+
+TEST_P(RAMCacheComponentAdmissionTest,
+       CompletionReleasesAllocatorLocksAndKeepsVictimAlive) {
+  EvictionPause copying;
+  std::optional<DetachedItem> copied;
+  const size_t poolSlabs = GetParam() == EvictionTrigger::SlabRelease ? 2 : 1;
+  auto cache = ASSERT_OK(createSmallRAMCache(
+      [&](const CacheItem& item) {
+        if (item.getKey().str() == "victim") {
+          copying.pause();
+          copied.emplace(item);
+        }
+      },
+      {}, {}, {}, {}, poolSlabs));
+  const auto creationTime = facebook::cachelib::util::getCurrentTimeSec();
+  fill(cache, creationTime);
+  if (GetParam() == EvictionTrigger::SlabRelease) {
+    // Leave one allocation available outside the slab being released.
+    constexpr auto capacity =
+        facebook::cachelib::Slab::kSize / kEvictionAllocSize;
+    for (size_t i = 0; i + 1 < capacity; ++i) {
+      put(cache, "spare_" + std::to_string(i),
+          std::string(kEvictionValueSize, 's'), creationTime);
+    }
+  }
+
+  auto eviction = std::async(std::launch::async, [&] { evict(cache); });
+  const bool paused = copying.waitUntilEntered();
+  std::future<Result<std::optional<ReadDescriptor>>> lookup;
+  std::future<void> pressure;
+  bool lookupCompleted = false;
+  bool pressureCompleted = false;
+  if (paused) {
+    // The victim's own key necessarily takes the same access-container lock.
+    lookup = std::async(std::launch::async, [&] {
+      return folly::coro::blockingWait(cache.find("victim"));
+    });
+    lookupCompleted =
+        lookup.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    pressure = std::async(std::launch::async, [&] {
+      put(cache, "concurrent_pressure", std::string(kEvictionValueSize, 'x'),
+          creationTime);
+    });
+    pressureCompleted =
+        pressure.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  }
+  copying.release();
+  eviction.get();
+  if (pressure.valid()) {
+    pressure.get();
+  }
+  ASSERT_TRUE(paused);
+  EXPECT_TRUE(lookupCompleted);
+  EXPECT_FALSE(ASSERT_OK(lookup.get()).has_value());
+  EXPECT_TRUE(pressureCompleted);
+  ASSERT_TRUE(copied.has_value());
+  EXPECT_EQ(copied->getKey().str(), "victim");
+  EXPECT_EQ(copied->getCreationTime(), creationTime);
+  EXPECT_EQ(copied->getExpiryTime(), creationTime + 3600);
+  EXPECT_EQ(std::string(static_cast<const char*>(copied->getMemory()),
+                        copied->getMemorySize()),
+            std::string(kEvictionValueSize, 'v'));
+  EXPECT_OK(cache.shutdown());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    EvictionPaths,
+    RAMCacheComponentAdmissionTest,
+    ::testing::Values(EvictionTrigger::Capacity, EvictionTrigger::SlabRelease),
+    [](const ::testing::TestParamInfo<EvictionTrigger>& info) {
+      return info.param == EvictionTrigger::Capacity ? "Capacity"
+                                                     : "SlabRelease";
+    });
+
+CO_TEST(RAMCacheComponentEvictionTest, PreservesConfiguredPreRemoveCallback) {
+  std::vector<std::string> events;
+  auto cache =
+      std::make_unique<RAMCacheComponent>(ASSERT_OK(createSmallRAMCache(
+          [&events](const CacheItem& item) {
+            events.push_back("report " + item.getKey().str());
+          },
+          {}, {},
+          [&events](facebook::cachelib::RemoveContext context,
+                    const facebook::cachelib::LruAllocator::Item& item) {
+            const auto* name =
+                context == facebook::cachelib::RemoveContext::kEviction
+                    ? "evict"
+                    : "remove";
+            events.push_back(std::string(name) + " " + item.getKey().str());
+          })));
+
+  auto removed = CO_ASSERT_OK(co_await cache->allocate("removed", 16, 0, 0));
+  CO_ASSERT_OK(co_await cache->insert(std::move(removed).release()));
+  CO_ASSERT_TRUE(CO_ASSERT_OK(co_await cache->remove("removed")));
+  CO_ASSERT_EQ(events, std::vector<std::string>{"remove removed"});
+
+  const std::string value(kEvictionValueSize, 'x');
+  const auto maxItems =
+      facebook::cachelib::Slab::kSize / kEvictionAllocSize + 2;
+  for (size_t i = 0; events.size() == 1 && i < maxItems; ++i) {
+    auto allocated = CO_ASSERT_OK(co_await cache->allocate(
+        "key_" + std::to_string(i), value.size(), 0, 0));
+    CO_ASSERT_OK(co_await cache->insert(std::move(allocated).release()));
+  }
+
+  const std::vector<std::string> expected{"remove removed", "evict key_0",
+                                          "report key_0"};
+  EXPECT_EQ(events, expected);
+  EXPECT_OK(cache->shutdown());
+}
+
+TEST(RAMCacheComponentEvictionTest, AcceptsAllocatorRemoveCallback) {
+  auto cache = ASSERT_OK(createSmallRAMCache(
+      [](const CacheItem&) {}, {},
+      [](const facebook::cachelib::LruAllocator::RemoveCbData&) {}));
+  EXPECT_OK(cache.shutdown());
 }
 
 } // namespace

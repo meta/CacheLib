@@ -58,6 +58,7 @@ class CacheAllocatorConfig {
   using AccessConfig = typename CacheT::AccessConfig;
   using ChainedItemMovingSync = typename CacheT::ChainedItemMovingSync;
   using PreRemoveCb = typename CacheT::PreRemoveCb;
+  using EvictionAdmissionCb = typename CacheT::EvictionAdmissionCb;
   using RemoveCb = typename CacheT::RemoveCb;
   using ItemDestructor = typename CacheT::ItemDestructor;
   using NvmCacheEncodeCb = typename CacheT::NvmCacheT::EncodeCB;
@@ -105,9 +106,14 @@ class CacheAllocatorConfig {
   CacheAllocatorConfig& setAccessConfig(size_t numEntries);
 
   // PreRemoveCallback is invoked immediately before an explicit removal,
-  // expiry, or eviction makes an item unfindable in RAM. It runs under the
+  // expiry, or eviction unlinks an item from RAM. It runs under the
   // access-container bucket lock and must obey the PreRemoveCb contract.
   CacheAllocatorConfig& setPreRemoveCallback(PreRemoveCb cb);
+
+  // Coordinates admission with eviction marking and supplies a completion
+  // callback that runs outside the access and MM locks, before recycling.
+  // Does not change the independent PreRemoveCb contract.
+  CacheAllocatorConfig& setEvictionAdmissionCallback(EvictionAdmissionCb cb);
 
   // RemoveCallback is invoked when an item is actually freed from RAM.
   // Outstanding references can delay it after PreRemoveCallback has run.
@@ -752,6 +758,8 @@ class CacheAllocatorConfig {
   // user defined callback invoked before an item is unlinked from RAM
   PreRemoveCb preRemoveCb{};
 
+  EvictionAdmissionCb evictionAdmissionCb{};
+
   // user defined callback invoked when an item is being evicted or freed from
   // RAM
   RemoveCb removeCb{};
@@ -923,6 +931,13 @@ template <typename T>
 CacheAllocatorConfig<T>& CacheAllocatorConfig<T>::setPreRemoveCallback(
     PreRemoveCb cb) {
   preRemoveCb = std::move(cb);
+  return *this;
+}
+
+template <typename T>
+CacheAllocatorConfig<T>& CacheAllocatorConfig<T>::setEvictionAdmissionCallback(
+    EvictionAdmissionCb cb) {
+  evictionAdmissionCb = std::move(cb);
   return *this;
 }
 
@@ -1603,6 +1618,7 @@ std::map<std::string, std::string> CacheAllocatorConfig<T>::serialize() const {
       std::to_string(thresholdForConvertingToIOBuf);
   configMap["chainedItemsLockPower"] = std::to_string(chainedItemsLockPower);
   configMap["preRemoveCb"] = preRemoveCb ? "set" : "empty";
+  configMap["evictionAdmissionCb"] = evictionAdmissionCb ? "set" : "empty";
   configMap["removeCb"] = removeCb ? "set" : "empty";
   configMap["nvmAP"] = nvmCacheAP ? "custom" : "empty";
   configMap["nvmAPRejectFirst"] = rejectFirstAPNumEntries ? "set" : "empty";

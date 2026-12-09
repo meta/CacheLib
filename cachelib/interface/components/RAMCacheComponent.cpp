@@ -18,6 +18,8 @@
 
 #include <folly/logging/xlog.h>
 
+#include <algorithm>
+
 #include "cachelib/allocator/CacheAllocator.h"
 
 namespace facebook::cachelib::interface {
@@ -142,31 +144,34 @@ RAMCacheItem& getRAMCacheItem(LruCacheItem* implItem) {
   return *implItem->getMemoryAs<RAMCacheItem>();
 }
 
-void installEvictionCallback(LruAllocatorConfig& config,
-                             EvictionCallback evictionCallback) {
-  if (!evictionCallback) {
-    return;
-  }
+const RAMCacheItem& getRAMCacheItem(const LruCacheItem& implItem) {
+  return *implItem.getMemoryAs<RAMCacheItem>();
+}
 
-  auto previousDestructor = std::move(config.itemDestructor);
-  config.setItemDestructor([evictionCallback = std::move(evictionCallback),
-                            previousDestructor = std::move(previousDestructor)](
-                               const LruAllocator::DestructorData& data) {
-    if (data.context == DestructorContext::kEvictedFromRAM) {
-      evictionCallback(getRAMCacheItem(&data.item));
-    }
-
-    if (previousDestructor) {
-      previousDestructor(data);
-    }
-  });
+void installEvictionAdmissionCallback(
+    LruAllocatorConfig& config,
+    EvictionAdmissionCallback evictionAdmissionCallback) {
+  config.setEvictionAdmissionCallback(
+      [callback = std::move(evictionAdmissionCallback)](
+          const LruCacheItem& item, const std::function<bool()>& mark)
+          -> LruAllocator::EvictionCompletion {
+        auto completion = callback(getRAMCacheItem(item), mark);
+        if (!completion) {
+          return {};
+        }
+        return [completion = std::move(completion)](
+                   const LruCacheItem& evicted) mutable noexcept {
+          completion(getRAMCacheItem(evicted));
+        };
+      });
 }
 
 std::unique_ptr<LruAllocator> getCache(
     LruAllocatorConfig&& config,
     const RAMCacheComponent::PersistenceConfig& persistenceConfig,
-    EvictionCallback evictionCallback) {
-  installEvictionCallback(config, std::move(evictionCallback));
+    EvictionAdmissionCallback evictionAdmissionCallback) {
+  installEvictionAdmissionCallback(config,
+                                   std::move(evictionAdmissionCallback));
   if (persistenceConfig.recover()) {
     try {
       return std::make_unique<LruAllocator>(LruAllocator::SharedMemAttach,
@@ -219,15 +224,11 @@ RAMCacheComponent::PersistenceConfig::persistenceButNoRecovery(
     PoolConfig&& poolConfig,
     const PersistenceConfig& persistenceConfig,
     const LatencySamplingConfig& latencySamplingConfig,
-    EvictionCallback evictionCallback) noexcept {
+    EvictionCallback evictionCallback,
+    EvictionAdmissionCallback evictionAdmissionCallback) noexcept {
   if (allocConfig.nvmConfig) {
     return makeError(Error::Code::INVALID_CONFIG,
                      "RAMCacheComponent does not support NVM cache");
-  } else if (evictionCallback && allocConfig.removeCb) {
-    return makeError(
-        Error::Code::INVALID_CONFIG,
-        "eviction callback cannot be combined with an allocator remove "
-        "callback");
   } else if (allocConfig.poolRebalancingEnabled()) {
     return makeError(Error::Code::INVALID_CONFIG,
                      "RAMCacheComponent does not support pool rebalancing");
@@ -240,9 +241,9 @@ RAMCacheComponent::PersistenceConfig::persistenceButNoRecovery(
                                        persistenceConfig.baseAddr());
   }
   try {
-    auto cache =
-        RAMCacheComponent(std::move(allocConfig), persistenceConfig,
-                          latencySamplingConfig, std::move(evictionCallback));
+    auto cache = RAMCacheComponent(
+        std::move(allocConfig), persistenceConfig, latencySamplingConfig,
+        std::move(evictionCallback), std::move(evictionAdmissionCallback));
     auto ids = cache.cache_->getPoolIds();
     if (!ids.empty()) {
       // Pool was restored from shared memory, just look up its ID
@@ -477,11 +478,14 @@ RAMCacheComponent::RAMCacheComponent(
     LruAllocatorConfig&& config,
     const PersistenceConfig& persistenceConfig,
     const LatencySamplingConfig& latencySamplingConfig,
-    EvictionCallback evictionCallback)
+    EvictionCallback evictionCallback,
+    EvictionAdmissionCallback evictionAdmissionCallback)
     : CacheComponentWithStats(std::move(evictionCallback),
-                              latencySamplingConfig),
-      cache_(getCache(
-          std::move(config), persistenceConfig, makeOnEvictionCallback())),
+                              latencySamplingConfig,
+                              std::move(evictionAdmissionCallback)),
+      cache_(getCache(std::move(config),
+                      persistenceConfig,
+                      makeEvictionAdmissionCallback())),
       defaultPool_(Slab::kInvalidPoolId),
       persist_(persistenceConfig.persist()),
       lastStatsCollectionTime_(std::chrono::steady_clock::now()) {}
@@ -547,7 +551,8 @@ CacheComponentStats RAMCacheComponent::getStats() const noexcept {
   auto prev = std::exchange(lastStatsCollectionTime_, now);
   cache_->exportStats(
       /* statPrefix */ "",
-      std::chrono::duration_cast<std::chrono::seconds>(now - prev),
+      std::max(std::chrono::seconds(1),
+               std::chrono::duration_cast<std::chrono::seconds>(now - prev)),
       [&stats](folly::StringPiece name, uint64_t value) {
         stats.extraStats_.insertCount(name.toString(), value);
       });

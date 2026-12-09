@@ -104,12 +104,17 @@ class RAMCacheComponent : public CacheComponentWithStats {
    * @param allocConfig the LruAllocatorConfig to use for the cache
    * @param poolConfig the pool configuration for the cache's only pool
    * @param latencySamplingConfig the sampling config for latency cache counters
-   * @param evictionCallback callback for live capacity evictions. The item is
-   * borrowed and valid only for the duration of the callback. The callback may
-   * run on allocator-internal threads, must be thread-safe, and must not throw.
-   * Expired items are not reported. Any configured itemDestructor is preserved,
-   * must not throw, and runs after the eviction callback. An eviction callback
-   * cannot be combined with allocConfig.removeCb.
+   * @param evictionCallback observer for live capacity evictions, invoked after
+   * the item is unlinked and allocator index and eviction locks are released.
+   * The item is borrowed until the callback returns. Expired items are not
+   * reported. Any configured preRemoveCb is preserved and runs before this
+   * observer, with its original allocator semantics.
+   * @param evictionAdmissionCallback reserves forwarding while marking the
+   * source, and returns a completion invoked before the observer. The callback
+   * must call mark exactly once even if forwarding is rejected. It must not
+   * throw or call component APIs, and may inspect only key and expiry metadata
+   * until marking succeeds. Completion receives the borrowed item after unlink
+   * and must copy any bytes needed by asynchronous work before returning.
    * @return RAMCacheComponent if the config is valid, an error otherwise
    */
   static Result<RAMCacheComponent> create(
@@ -119,7 +124,8 @@ class RAMCacheComponent : public CacheComponentWithStats {
           PersistenceConfig::noPersistenceOrRecovery(),
       const LatencySamplingConfig& latencySamplingConfig =
           {.find_ = 100, .findToWrite_ = 100},
-      EvictionCallback evictionCallback = {}) noexcept;
+      EvictionCallback evictionCallback = {},
+      EvictionAdmissionCallback evictionAdmissionCallback = {}) noexcept;
 
   /**
    * Escape hatch to allow users to get the underlying LruAllocator. Should be
@@ -156,7 +162,8 @@ class RAMCacheComponent : public CacheComponentWithStats {
   RAMCacheComponent(LruAllocatorConfig&& config,
                     const PersistenceConfig& persistenceConfig,
                     const LatencySamplingConfig& latencySamplingConfig,
-                    EvictionCallback evictionCallback);
+                    EvictionCallback evictionCallback,
+                    EvictionAdmissionCallback evictionAdmissionCallback);
 
   // ------------------------------ Interface ------------------------------ //
 
