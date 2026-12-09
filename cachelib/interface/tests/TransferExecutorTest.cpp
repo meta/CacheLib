@@ -176,7 +176,8 @@ class PausingCacheComponent final : public CacheComponent {
   const std::string& getName() const noexcept override {
     return component_.getName();
   }
-  folly::coro::Task<UnitResult> insert(AllocatedHandle&& handle) override {
+  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+      AllocatedHandle&& handle) override {
     return component_.insert(std::move(handle));
   }
   folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
@@ -193,7 +194,7 @@ class PausingCacheComponent final : public CacheComponent {
   folly::coro::Task<Result<bool>> remove(Key key) override {
     return component_.remove(key);
   }
-  folly::coro::Task<UnitResult> remove(ReadHandle&& handle) override {
+  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override {
     return component_.remove(std::move(handle));
   }
   UnitResult shutdown() override { return component_.shutdown(); }

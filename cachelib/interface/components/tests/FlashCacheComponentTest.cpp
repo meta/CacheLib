@@ -116,6 +116,15 @@ using FlashFactoryTypes =
     ::testing::Types<FlashCacheFactory, ConsistentFlashCacheFactory>;
 TYPED_TEST_SUITE(FlashCacheComponentTest, FlashFactoryTypes);
 
+CO_TYPED_TEST(FlashCacheComponentTest, InsertDoesNotRetainItem) {
+  auto allocated = CO_ASSERT_OK(co_await this->cache_->allocate(
+      "key", 100, facebook::cachelib::util::getCurrentTimeSec(), 0));
+  auto inserted = CO_ASSERT_OK(
+      co_await this->cache_->insert(std::move(allocated).release()));
+  EXPECT_FALSE(inserted.has_value());
+  EXPECT_TRUE(CO_ASSERT_OK(co_await this->cache_->find("key")).has_value());
+}
+
 CO_TYPED_TEST(FlashCacheComponentTest, ExpirationCallback) {
   const uint32_t currentTime = facebook::cachelib::util::getCurrentTimeSec();
   constexpr uint32_t kValueSize = 100;

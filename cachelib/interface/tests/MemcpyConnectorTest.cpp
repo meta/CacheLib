@@ -132,7 +132,11 @@ class MemcpyConnectorTest : public ::testing::Test {
       co_return folly::makeUnexpected(std::move(moved).error());
     }
 
-    co_return co_await dst.insert(std::move(moved.value()).release());
+    auto inserted = co_await dst.insert(std::move(moved.value()).release());
+    if (inserted.hasError()) {
+      co_return folly::makeUnexpected(std::move(inserted).error());
+    }
+    co_return folly::unit;
   }
 
   folly::coro::Task<UnitResult> transfer(

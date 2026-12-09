@@ -640,8 +640,11 @@ CO_TYPED_TEST(CacheComponentTest, RemoveByHandle) {
 
   auto findResult = CO_ASSERT_OK(co_await this->cache_->find(key));
   CO_ASSERT_TRUE(findResult.has_value());
-  EXPECT_OK(
-      co_await this->cache_->remove(std::move(findResult.value()).release()));
+  auto handle = std::move(findResult.value()).release();
+  auto staleHandle = CO_ASSERT_OK(handle.clone());
+  EXPECT_TRUE(CO_ASSERT_OK(co_await this->cache_->remove(std::move(handle))));
+  EXPECT_FALSE(
+      CO_ASSERT_OK(co_await this->cache_->remove(std::move(staleHandle))));
 
   auto findAgainResult = CO_ASSERT_OK(co_await this->cache_->find(key));
   EXPECT_FALSE(findAgainResult.has_value());
@@ -753,7 +756,7 @@ TYPED_TEST(CacheComponentTest, MultiThreadedOperations) {
           if (findResult.hasValue() && findResult.value().has_value()) {
             auto removeResult = co_await this->cache_->remove(
                 std::move(findResult.value().value()).release());
-            if (removeResult.hasValue()) {
+            if (removeResult.hasValue() && removeResult.value()) {
               successfulRemoves.fetch_add(1, std::memory_order_relaxed);
             }
           }

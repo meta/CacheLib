@@ -56,10 +56,10 @@ class Cache {
 
   Cache(const Cache&) = delete;
   Cache& operator=(const Cache&) = delete;
-  // Not movable: allocate(), exists(), find(), findToWrite(), and iterator()
-  // are coroutines that capture `this` and don't read components_ until the
-  // first co_await, so moving between creating one and awaiting it would leave
-  // it dereferencing the moved-from Cache's empty components_.
+  // Not movable: allocate(), insert(), exists(), find(), findToWrite(), and
+  // iterator() are coroutines that capture `this` and don't read components_
+  // until the first co_await, so moving between creating one and awaiting it
+  // would leave it dereferencing the moved-from Cache's empty components_.
   Cache(Cache&&) = delete;
   Cache& operator=(Cache&&) = delete;
   ~Cache() = default;
@@ -161,14 +161,16 @@ class Cache {
   folly::coro::Task<Result<bool>> remove(Key key);
 
   /**
-   * Remove an item using a ReadHandle returned by this Cache.
+   * Remove an item using a ReadHandle returned by this Cache. A newer item
+   * inserted with the same key is left in place.
    *
-   * The input handle is no longer usable.
+   * The input handle is no longer usable unless an error is returned.
    *
    * @param handle item to remove
-   * @return folly::unit on success, or an error
+   * @return true if the item was removed, false if it had already been removed
+   * or replaced, or an error
    */
-  folly::coro::Task<UnitResult> remove(ReadHandle&& handle);
+  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle);
 
   /**
    * Persist configured state and stop all background workers.

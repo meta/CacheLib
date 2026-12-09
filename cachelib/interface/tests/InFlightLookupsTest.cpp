@@ -494,7 +494,11 @@ folly::coro::Task<UnitResult> insertLookupTestValue(
   }
   auto descriptor = std::move(allocated).value();
   std::memcpy(descriptor.mutableData(), value.data(), value.size());
-  co_return co_await component.insert(std::move(descriptor).release());
+  auto inserted = co_await component.insert(std::move(descriptor).release());
+  if (inserted.hasError()) {
+    co_return folly::makeUnexpected(std::move(inserted).error());
+  }
+  co_return folly::unit;
 }
 
 template <typename Factory>

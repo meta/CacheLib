@@ -104,7 +104,8 @@ class TestCacheComponent : public CacheComponent {
         ASSERT_OK(tryCreateHandle<AllocatedHandle>(*this, *allocated)));
   }
 
-  folly::coro::Task<UnitResult> insert(AllocatedHandle&& handle) override {
+  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+      AllocatedHandle&& handle) override {
     auto itemIt = findAllocatedItem(handle.get());
     if (itemIt == allocatedItems_.end()) {
       co_return makeError(Error::Code::INVALID_ARGUMENTS,
@@ -118,7 +119,7 @@ class TestCacheComponent : public CacheComponent {
 
     allocatedItems_.erase(itemIt);
     releaseHandle(std::move(handle));
-    co_return folly::unit;
+    co_return std::nullopt;
   }
 
   folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
@@ -180,7 +181,7 @@ class TestCacheComponent : public CacheComponent {
     co_return true;
   }
 
-  folly::coro::Task<UnitResult> remove(ReadHandle&& handle) override {
+  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override {
     auto itemIt = cachedItems_.find(handle->getKey());
     if (itemIt == cachedItems_.end()) {
       co_return makeError(Error::Code::INVALID_ARGUMENTS,
@@ -196,7 +197,7 @@ class TestCacheComponent : public CacheComponent {
     }
     removedItems_.emplace(itemIt->first);
     cachedItems_.erase(itemIt);
-    co_return folly::unit;
+    co_return true;
   }
 
   UnitResult shutdown() noexcept override { return folly::unit; }

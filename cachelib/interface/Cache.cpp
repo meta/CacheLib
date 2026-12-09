@@ -52,7 +52,11 @@ folly::coro::Task<Result<AllocatedHandle>> Cache::allocate(
 }
 
 folly::coro::Task<UnitResult> Cache::insert(AllocatedHandle&& handle) {
-  return components_.front()->insert(std::move(handle));
+  auto inserted = co_await components_.front()->insert(std::move(handle));
+  if (inserted.hasError()) {
+    co_return folly::makeUnexpected(std::move(inserted).error());
+  }
+  co_return folly::unit;
 }
 
 folly::coro::Task<Result<std::optional<AllocatedHandle>>>
@@ -102,7 +106,7 @@ folly::coro::Task<Result<bool>> Cache::remove(Key key) {
   return components_.front()->remove(key);
 }
 
-folly::coro::Task<UnitResult> Cache::remove(ReadHandle&& handle) {
+folly::coro::Task<Result<bool>> Cache::remove(ReadHandle&& handle) {
   return components_.front()->remove(std::move(handle));
 }
 

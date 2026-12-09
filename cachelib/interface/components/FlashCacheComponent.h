@@ -91,7 +91,14 @@ class FlashCacheComponent : public CacheComponentWithStats {
   const std::string& getName() const noexcept override;
   folly::coro::Task<Result<AllocatedDescriptor>> allocate(
       Key key, uint32_t size, uint32_t creationTime, uint32_t ttlSecs) override;
-  folly::coro::Task<UnitResult> insert(AllocatedHandle&& handle) override;
+  /**
+   * Never retains the inserted item (returns std::nullopt on success): a
+   * descriptor would have to either pin the item's region, and with it the
+   * shard lock that ConsistentFlashCacheComponent's allocations hold, or copy
+   * the whole value.
+   */
+  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+      AllocatedHandle&& handle) override;
   folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
       AllocatedHandle&& handle) override;
   folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
@@ -100,7 +107,14 @@ class FlashCacheComponent : public CacheComponentWithStats {
       Key key) override;
   folly::coro::AsyncGenerator<ReadDescriptor> iterator() override;
   folly::coro::Task<Result<bool>> remove(Key key) override;
-  folly::coro::Task<UnitResult> remove(ReadHandle&& handle) override;
+  /**
+   * NOTE: BlockCache removes by key hash, so this also removes (and returns
+   * true for) a newer item inserted with the same key after the handle was
+   * created.
+   * TODO: remove only if the index still points at the handle's address
+   * (Index::removeIfMatch()).
+   */
+  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override;
   UnitResult shutdown() override;
   CacheComponentStats getStats() const noexcept override;
 
@@ -251,7 +265,7 @@ class ConsistentFlashCacheComponent : public FlashCacheComponent {
    * lock.
    */
   folly::coro::Task<Result<bool>> remove(Key key) override;
-  folly::coro::Task<UnitResult> remove(ReadHandle&& handle) override;
+  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override;
 
   CacheComponentStats getStats() const noexcept override;
 

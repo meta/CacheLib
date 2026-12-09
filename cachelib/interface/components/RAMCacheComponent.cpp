@@ -302,8 +302,8 @@ folly::coro::Task<Result<AllocatedDescriptor>> RAMCacheComponent::allocate(
   }
 }
 
-folly::coro::Task<UnitResult> RAMCacheComponent::insert(
-    AllocatedHandle&& handle) {
+folly::coro::Task<Result<std::optional<ReadDescriptor>>>
+RAMCacheComponent::insert(AllocatedHandle&& handle) {
   stats_->insert_.throughput_.calls_.inc();
 
   if (!handle) {
@@ -313,9 +313,10 @@ folly::coro::Task<UnitResult> RAMCacheComponent::insert(
   }
 
   auto latencyGuard = stats_->insert_.latency_.start();
+  LruAllocator::WriteHandle implHandle;
   try {
     auto* implItem = getImplItemFromHandle(handle);
-    auto implHandle = cache_->acquire(implItem);
+    implHandle = cache_->acquire(implItem);
     if (!implHandle) {
       XLOG(DFATAL) << "Evicting item that hasn't been inserted";
       stats_->insert_.throughput_.errors_.inc();
@@ -339,7 +340,8 @@ folly::coro::Task<UnitResult> RAMCacheComponent::insert(
 
   stats_->insert_.throughput_.successes_.inc();
   auto _ = std::move(handle);
-  co_return folly::unit;
+  co_return ReadDescriptor(
+      toGenericHandle<ReadHandle>(*this, std::move(implHandle)));
 }
 
 folly::coro::Task<Result<std::optional<AllocatedHandle>>>
@@ -445,7 +447,7 @@ folly::coro::Task<Result<bool>> RAMCacheComponent::remove(Key key) {
   co_return removed;
 }
 
-folly::coro::Task<UnitResult> RAMCacheComponent::remove(ReadHandle&& handle) {
+folly::coro::Task<Result<bool>> RAMCacheComponent::remove(ReadHandle&& handle) {
   stats_->removeByHandle_.throughput_.calls_.inc();
 
   if (!handle) {
@@ -455,6 +457,7 @@ folly::coro::Task<UnitResult> RAMCacheComponent::remove(ReadHandle&& handle) {
   }
 
   auto latencyGuard = stats_->removeByHandle_.latency_.start();
+  bool removed = false;
   try {
     auto* implItem = getImplItemFromHandle(handle);
     LruAllocator::ReadHandle implHandle = cache_->acquire(implItem);
@@ -463,7 +466,7 @@ folly::coro::Task<UnitResult> RAMCacheComponent::remove(ReadHandle&& handle) {
       stats_->removeByHandle_.throughput_.errors_.inc();
       co_return makeError(Error::Code::REMOVE_FAILED, "item is being evicted");
     }
-    cache_->remove(implHandle);
+    removed = cache_->remove(implHandle) == LruAllocator::RemoveRes::kSuccess;
   } catch (const std::exception& e) {
     stats_->removeByHandle_.throughput_.errors_.inc();
     co_return makeError(Error::Code::REMOVE_FAILED, e.what());
@@ -471,7 +474,7 @@ folly::coro::Task<UnitResult> RAMCacheComponent::remove(ReadHandle&& handle) {
 
   stats_->removeByHandle_.throughput_.successes_.inc();
   auto _ = std::move(handle);
-  co_return folly::unit;
+  co_return removed;
 }
 
 RAMCacheComponent::RAMCacheComponent(

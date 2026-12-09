@@ -85,11 +85,21 @@ class CacheComponent {
    * inserted, the handle *may or may not* be usable; the behavior is
    * implementation-defined.  You can check by using `if (handle)`.
    *
+   * A returned descriptor is handle-backed and references the exact item that
+   * was inserted, even after that item is replaced or removed. It keeps the
+   * item alive, so drop it as soon as it is no longer needed.
+   *
+   * NOTE: it may be too expensive for some implementations to retain the
+   * inserted item; they'll just return std::nullopt.
+   *
    * @param handle AllocatedHandle released from the descriptor returned by
    * allocate()
-   * @return folly::unit or an error result otherwise
+   * @return a descriptor for the inserted item, std::nullopt if the item was
+   * inserted but not retained, or an error result otherwise (ALREADY_INSERTED
+   * if the key is already in cache)
    */
-  virtual folly::coro::Task<UnitResult> insert(AllocatedHandle&& handle) = 0;
+  virtual folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+      AllocatedHandle&& handle) = 0;
 
   /**
    * Same as above, but replaces the item if it was already inserted into cache.
@@ -160,11 +170,15 @@ class CacheComponent {
   virtual folly::coro::Task<Result<bool>> remove(Key key) = 0;
 
   /**
-   * Remove an item from cache. The ReadHandle is no longer usable (moved out).
+   * Remove the item referenced by handle if it is still in cache. A newer item
+   * inserted with the same key is left in place. The ReadHandle is no longer
+   * usable (moved out) unless an error is returned.
+   *
    * @param handle cache item handle
-   * @return folly::unit if the item was removed or an error result otherwise
+   * @return true if the item was removed, false if it had already been removed
+   * or replaced, or an error result otherwise
    */
-  virtual folly::coro::Task<UnitResult> remove(ReadHandle&& handle) = 0;
+  virtual folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) = 0;
 
   /**
    * Shut down the cache component. Persists state if the component was

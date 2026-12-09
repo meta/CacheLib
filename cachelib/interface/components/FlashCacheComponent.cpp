@@ -439,9 +439,14 @@ folly::coro::Task<UnitResult> FlashCacheComponent::insertImpl(
   }
 }
 
-folly::coro::Task<UnitResult> FlashCacheComponent::insert(
-    AllocatedHandle&& handle) {
-  co_return co_await insertImpl(std::move(handle), /* allowReplace */ false);
+folly::coro::Task<Result<std::optional<ReadDescriptor>>>
+FlashCacheComponent::insert(AllocatedHandle&& handle) {
+  auto inserted =
+      co_await insertImpl(std::move(handle), /* allowReplace */ false);
+  if (inserted.hasError()) {
+    co_return folly::makeUnexpected(std::move(inserted).error());
+  }
+  co_return std::nullopt;
 }
 
 folly::coro::Task<Result<std::optional<AllocatedHandle>>>
@@ -603,7 +608,8 @@ folly::coro::Task<Result<bool>> FlashCacheComponent::remove(Key key) {
   }
 }
 
-folly::coro::Task<UnitResult> FlashCacheComponent::remove(ReadHandle&& handle) {
+folly::coro::Task<Result<bool>> FlashCacheComponent::remove(
+    ReadHandle&& handle) {
   stats_->removeByHandle_.throughput_.calls_.inc();
 
   if (!handle) {
@@ -620,7 +626,7 @@ folly::coro::Task<UnitResult> FlashCacheComponent::remove(ReadHandle&& handle) {
   XDCHECK(status == navy::Status::Ok || status == navy::Status::NotFound);
   auto _ = std::move(handle);
   stats_->removeByHandle_.throughput_.successes_.inc();
-  co_return folly::unit;
+  co_return status == navy::Status::Ok;
 }
 
 FlashCacheComponent::FlashCacheComponent(
@@ -854,7 +860,7 @@ folly::coro::Task<Result<bool>> ConsistentFlashCacheComponent::remove(Key key) {
   co_return co_await Base::remove(key);
 }
 
-folly::coro::Task<UnitResult> ConsistentFlashCacheComponent::remove(
+folly::coro::Task<Result<bool>> ConsistentFlashCacheComponent::remove(
     ReadHandle&& handle) {
   auto lock =
       co_await timedWlock(handle->getKey(), lockLatency_->removeByHandle_);

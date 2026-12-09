@@ -140,7 +140,8 @@ class RAMCacheComponent : public CacheComponentWithStats {
   const std::string& getName() const noexcept override;
   folly::coro::Task<Result<AllocatedDescriptor>> allocate(
       Key key, uint32_t size, uint32_t creationTime, uint32_t ttlSecs) override;
-  folly::coro::Task<UnitResult> insert(AllocatedHandle&& handle) override;
+  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+      AllocatedHandle&& handle) override;
   folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
       AllocatedHandle&& handle) override;
   folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
@@ -149,7 +150,7 @@ class RAMCacheComponent : public CacheComponentWithStats {
       Key key) override;
   folly::coro::AsyncGenerator<ReadDescriptor> iterator() override;
   folly::coro::Task<Result<bool>> remove(Key key) override;
-  folly::coro::Task<UnitResult> remove(ReadHandle&& handle) override;
+  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override;
   UnitResult shutdown() override;
   CacheComponentStats getStats() const noexcept override;
 

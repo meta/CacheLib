@@ -108,6 +108,83 @@ class RAMCacheComponentTest : public ::testing::Test {
   std::unique_ptr<RAMCacheFactory> factory_;
 };
 
+CO_TEST_F(RAMCacheComponentTest, InsertRetainsExactItem) {
+  const auto now = facebook::cachelib::util::getCurrentTimeSec();
+  auto allocated =
+      CO_ASSERT_OK(co_await cache_->allocate("retained", 3, now, 3600));
+  const auto* memory = allocated.mutableData();
+  std::memcpy(allocated.mutableData(), "old", 3);
+  auto inserted =
+      CO_ASSERT_OK(co_await cache_->insert(std::move(allocated).release()));
+  CO_ASSERT_TRUE(inserted.has_value());
+  EXPECT_TRUE(inserted->isHandleBacked());
+  EXPECT_EQ(inserted->data(), memory);
+
+  auto replacement =
+      CO_ASSERT_OK(co_await cache_->allocate("retained", 3, now, 3600));
+  std::memcpy(replacement.mutableData(), "new", 3);
+  CO_ASSERT_OK(
+      co_await cache_->insertOrReplace(std::move(replacement).release()));
+  EXPECT_EQ(std::string(static_cast<const char*>(inserted->data()), 3), "old");
+
+  auto current = CO_ASSERT_OK(co_await cache_->find("retained"));
+  CO_ASSERT_TRUE(current.has_value());
+  EXPECT_NE(current->data(), memory);
+  EXPECT_EQ(std::string(static_cast<const char*>(current->data()), 3), "new");
+  EXPECT_TRUE(CO_ASSERT_OK(co_await cache_->remove("retained")));
+  EXPECT_EQ(std::string(static_cast<const char*>(inserted->data()), 3), "old");
+}
+
+CO_TEST_F(RAMCacheComponentTest, DuplicateInsertKeepsOriginalItem) {
+  const auto now = facebook::cachelib::util::getCurrentTimeSec();
+  auto first = CO_ASSERT_OK(co_await cache_->allocate("retained", 3, now, 0));
+  std::memcpy(first.mutableData(), "old", 3);
+  auto retained =
+      CO_ASSERT_OK(co_await cache_->insert(std::move(first).release()));
+  CO_ASSERT_TRUE(retained.has_value());
+
+  auto duplicate =
+      CO_ASSERT_OK(co_await cache_->allocate("retained", 3, now, 0));
+  std::memcpy(duplicate.mutableData(), "new", 3);
+  EXPECT_ERROR(co_await cache_->insert(std::move(duplicate).release()),
+               Error::Code::ALREADY_INSERTED);
+  auto current = CO_ASSERT_OK(co_await cache_->find("retained"));
+  CO_ASSERT_TRUE(current.has_value());
+  EXPECT_EQ(current->data(), retained->data());
+}
+
+CO_TEST_F(RAMCacheComponentTest, RemoveByHandleKeepsReplacement) {
+  const auto now = facebook::cachelib::util::getCurrentTimeSec();
+  auto first = CO_ASSERT_OK(co_await cache_->allocate("identity", 3, now, 0));
+  std::memcpy(first.mutableData(), "old", 3);
+  auto retained =
+      CO_ASSERT_OK(co_await cache_->insert(std::move(first).release()));
+  CO_ASSERT_TRUE(retained.has_value());
+  auto stale = std::move(*retained).release();
+  auto pinned = CO_ASSERT_OK(stale.clone());
+
+  auto replacement =
+      CO_ASSERT_OK(co_await cache_->allocate("identity", 3, now, 0));
+  std::memcpy(replacement.mutableData(), "new", 3);
+  CO_ASSERT_OK(
+      co_await cache_->insertOrReplace(std::move(replacement).release()));
+  EXPECT_FALSE(CO_ASSERT_OK(co_await cache_->remove(std::move(stale))));
+  // NOLINTNEXTLINE(bugprone-use-after-move)
+  EXPECT_FALSE(stale);
+  EXPECT_EQ(std::string(pinned->getMemoryAs<const char>(), 3), "old");
+
+  auto current = CO_ASSERT_OK(co_await cache_->find("identity"));
+  CO_ASSERT_TRUE(current.has_value());
+  EXPECT_EQ(std::string(static_cast<const char*>(current->data()), 3), "new");
+  auto currentHandle = std::move(*current).release();
+  auto removedHandle = CO_ASSERT_OK(currentHandle.clone());
+  EXPECT_TRUE(CO_ASSERT_OK(co_await cache_->remove(std::move(currentHandle))));
+  // NOLINTNEXTLINE(bugprone-use-after-move)
+  EXPECT_FALSE(currentHandle);
+  EXPECT_FALSE(CO_ASSERT_OK(co_await cache_->remove(std::move(removedHandle))));
+  EXPECT_FALSE(CO_ASSERT_OK(co_await cache_->find("identity")).has_value());
+}
+
 // ============================================================================
 // insertOrReplace() Tests
 // ============================================================================
