@@ -19,6 +19,7 @@
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/GtestHelpers.h>
 #include <folly/coro/Task.h>
+#include <folly/coro/WithCancellation.h>
 #include <folly/executors/ManualExecutor.h>
 #include <folly/synchronization/Baton.h>
 #include <gtest/gtest.h>
@@ -27,12 +28,14 @@
 #include <condition_variable>
 #include <cstring>
 #include <exception>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
+#include "cachelib/common/Time.h"
 #include "cachelib/interface/InFlightTransfers.h"
 #include "cachelib/interface/MemcpyConnector.h"
 #include "cachelib/interface/TransferExecutor.h"
@@ -141,22 +144,36 @@ class PausingConnector final : public Connector {
   MemcpyConnector connector_;
 };
 
+class ThrowingConnector final : public Connector {
+ public:
+  folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+      ReadDescriptor, AllocatedDescriptor) override {
+    co_await folly::coro::co_safe_point;
+    throw std::runtime_error("connector failed");
+  }
+};
+
 // Keep real RAM allocations and cleanup, pausing only the selected operation.
 class PausingCacheComponent final : public CacheComponent {
  public:
   PausingCacheComponent(CacheComponent& component,
                         TransferPause* allocationPause,
-                        TransferPause* insertionPause)
+                        TransferPause* insertionPause,
+                        bool failAllocation = false)
       : CacheComponent({}),
         component_(component),
         allocationPause_(allocationPause),
-        insertionPause_(insertionPause) {}
+        insertionPause_(insertionPause),
+        failAllocation_(failAllocation) {}
 
   folly::coro::Task<Result<AllocatedDescriptor>> allocate(
       Key key,
       uint32_t size,
       uint32_t creationTime,
       uint32_t ttlSecs) override {
+    if (failAllocation_) {
+      co_return makeError(Error::Code::NO_SPACE, "allocation failed");
+    }
     auto result =
         co_await component_.allocate(key, size, creationTime, ttlSecs);
     if (allocationPause_) {
@@ -210,7 +227,18 @@ class PausingCacheComponent final : public CacheComponent {
   CacheComponent& component_;
   TransferPause* allocationPause_;
   TransferPause* insertionPause_;
+  bool failAllocation_;
 };
+
+ReadHandle insertSource(CacheComponent& source) {
+  const auto now = facebook::cachelib::util::getCurrentTimeSec();
+  auto allocated = ASSERT_OK(
+      folly::coro::blockingWait(source.allocate("key", 5, now, 3600)));
+  std::memcpy(allocated.mutableData(), "value", 5);
+  auto retained = ASSERT_OK(
+      folly::coro::blockingWait(source.insert(std::move(allocated).release())));
+  return std::move(retained).value().release();
+}
 
 class TransferExecutorTest : public ::testing::Test {
  protected:
@@ -267,6 +295,190 @@ class TransferExecutorTest : public ::testing::Test {
   std::unique_ptr<CacheComponent> destination_;
   MemcpyConnector connector_;
 };
+
+TEST_F(TransferExecutorTest, PreparesPromotionWithoutPublishingOrRemoving) {
+  auto source = factory_.create();
+  ASSERT_NE(source, nullptr);
+  SCOPE_EXIT { EXPECT_OK(source->shutdown()); };
+  auto original = insertSource(*source);
+  TransferPause pause;
+  PausingConnector connector(&pause);
+  folly::ManualExecutor waiterExecutor;
+  TransferExecutor executor;
+  SCOPE_EXIT { pause.release(); };
+
+  auto result = folly::coro::co_withExecutor(
+                    &waiterExecutor,
+                    executor.preparePromotion(ASSERT_OK(original.clone()),
+                                              *destination_, connector))
+                    .start();
+  waiterExecutor.drain();
+  ASSERT_TRUE(pause.waitUntilStarted());
+  EXPECT_FALSE(result.isReady());
+  auto before = ASSERT_OK(folly::coro::blockingWait(source->find("key")));
+  ASSERT_TRUE(before.has_value());
+  EXPECT_EQ(before->data(), original->getMemory());
+  EXPECT_EQ(valueOf(*before), "value");
+  EXPECT_FALSE(ASSERT_OK(folly::coro::blockingWait(destination_->find("key")))
+                   .has_value());
+
+  pause.release();
+  while (!result.isReady()) {
+    waiterExecutor.drive();
+  }
+  auto prepared = ASSERT_OK(std::move(result).get());
+  EXPECT_EQ(std::string(static_cast<const char*>(prepared.mutableData()),
+                        prepared.capacity()),
+            "value");
+  EXPECT_EQ(prepared.creationTime(), original->getCreationTime());
+  EXPECT_EQ(prepared.expiryTime(), original->getExpiryTime());
+  EXPECT_FALSE(ASSERT_OK(folly::coro::blockingWait(destination_->find("key")))
+                   .has_value());
+  auto after = ASSERT_OK(folly::coro::blockingWait(source->find("key")));
+  ASSERT_TRUE(after.has_value());
+  EXPECT_EQ(after->data(), original->getMemory());
+
+  auto published = ASSERT_OK(folly::coro::blockingWait(
+      destination_->insert(std::move(prepared).release())));
+  ASSERT_TRUE(published.has_value());
+  EXPECT_EQ(valueOf(*published), "value");
+  EXPECT_NE(published->data(), original->getMemory());
+  executor.closeAndDrain();
+}
+
+TEST_F(TransferExecutorTest, PromotionAllocationFailurePreservesSource) {
+  auto source = factory_.create();
+  ASSERT_NE(source, nullptr);
+  SCOPE_EXIT { EXPECT_OK(source->shutdown()); };
+  auto original = insertSource(*source);
+  PausingCacheComponent destination(*destination_, nullptr, nullptr, true);
+  PausingConnector connector;
+  TransferExecutor executor;
+
+  auto clone = ASSERT_OK(original.clone());
+  EXPECT_ERROR(folly::coro::blockingWait(executor.preparePromotion(
+                   std::move(clone), destination, connector)),
+               Error::Code::NO_SPACE);
+  EXPECT_EQ(connector.calls, 0);
+  auto found = ASSERT_OK(folly::coro::blockingWait(source->find("key")));
+  ASSERT_TRUE(found.has_value());
+  EXPECT_EQ(found->data(), original->getMemory());
+  EXPECT_EQ(valueOf(*found), "value");
+  EXPECT_FALSE(ASSERT_OK(folly::coro::blockingWait(destination_->find("key")))
+                   .has_value());
+}
+
+TEST_F(TransferExecutorTest, PromotionCopyFailurePreservesSource) {
+  auto source = factory_.create();
+  ASSERT_NE(source, nullptr);
+  SCOPE_EXIT { EXPECT_OK(source->shutdown()); };
+  auto original = insertSource(*source);
+  PausingConnector connector(nullptr, true);
+  TransferExecutor executor;
+
+  auto clone = ASSERT_OK(original.clone());
+  EXPECT_ERROR(folly::coro::blockingWait(executor.preparePromotion(
+                   std::move(clone), *destination_, connector)),
+               Error::Code::INVALID_ARGUMENTS);
+  auto found = ASSERT_OK(folly::coro::blockingWait(source->find("key")));
+  ASSERT_TRUE(found.has_value());
+  EXPECT_EQ(found->data(), original->getMemory());
+  EXPECT_EQ(valueOf(*found), "value");
+  EXPECT_FALSE(ASSERT_OK(folly::coro::blockingWait(destination_->find("key")))
+                   .has_value());
+  EXPECT_EQ(componentStats().release_.throughput_.successes_, 1);
+}
+
+TEST_F(TransferExecutorTest, PromotionCopyExceptionPreservesSource) {
+  auto source = factory_.create();
+  ASSERT_NE(source, nullptr);
+  SCOPE_EXIT { EXPECT_OK(source->shutdown()); };
+  auto original = insertSource(*source);
+  ThrowingConnector connector;
+  TransferExecutor executor;
+
+  auto clone = ASSERT_OK(original.clone());
+  EXPECT_ERROR(folly::coro::blockingWait(executor.preparePromotion(
+                   std::move(clone), *destination_, connector)),
+               Error::Code::FIND_FAILED);
+  auto found = ASSERT_OK(folly::coro::blockingWait(source->find("key")));
+  ASSERT_TRUE(found.has_value());
+  EXPECT_EQ(found->data(), original->getMemory());
+  EXPECT_FALSE(ASSERT_OK(folly::coro::blockingWait(destination_->find("key")))
+                   .has_value());
+  EXPECT_EQ(componentStats().release_.throughput_.successes_, 1);
+}
+
+TEST_F(TransferExecutorTest, EvictionCopyExceptionReleasesTransfer) {
+  ThrowingConnector connector;
+  TransferExecutor executor;
+
+  EXPECT_OK(executor.submit(makeDetachedItem("key", "value"), *destination_,
+                            connector, acquire("key")));
+  executor.closeAndDrain();
+
+  EXPECT_FALSE(ASSERT_OK(folly::coro::blockingWait(destination_->find("key")))
+                   .has_value());
+  EXPECT_EQ(componentStats().release_.throughput_.successes_, 1);
+  EXPECT_TRUE(inFlight_.tryAcquireTransferToken("key").has_value());
+}
+
+TEST_F(TransferExecutorTest, PromotionWaitsThroughCancellationAndDrain) {
+  auto source = factory_.create();
+  ASSERT_NE(source, nullptr);
+  SCOPE_EXIT { EXPECT_OK(source->shutdown()); };
+  auto original = insertSource(*source);
+  TransferPause pause;
+  PausingConnector connector(&pause);
+  folly::ManualExecutor waiterExecutor;
+  TransferExecutor executor;
+  SCOPE_EXIT { pause.release(); };
+  folly::CancellationSource cancellation;
+  auto result = folly::coro::co_withExecutor(
+                    &waiterExecutor,
+                    folly::coro::co_withCancellation(
+                        cancellation.getToken(),
+                        executor.preparePromotion(ASSERT_OK(original.clone()),
+                                                  *destination_, connector)))
+                    .start();
+  waiterExecutor.drain();
+  ASSERT_TRUE(pause.waitUntilStarted());
+  cancellation.requestCancellation();
+  waiterExecutor.drain();
+  EXPECT_FALSE(result.isReady());
+
+  auto drained =
+      std::async(std::launch::async, [&] { executor.closeAndDrain(); });
+  EXPECT_EQ(drained.wait_for(std::chrono::milliseconds(20)),
+            std::future_status::timeout);
+  pause.release();
+  drained.get();
+  while (!result.isReady()) {
+    waiterExecutor.drive();
+  }
+  auto prepared = ASSERT_OK(std::move(result).get());
+  EXPECT_EQ(std::string(static_cast<const char*>(prepared.mutableData()),
+                        prepared.capacity()),
+            "value");
+  EXPECT_EQ(connector.calls, 1);
+}
+
+TEST_F(TransferExecutorTest, RejectsPromotionAfterClose) {
+  auto source = factory_.create();
+  ASSERT_NE(source, nullptr);
+  SCOPE_EXIT { EXPECT_OK(source->shutdown()); };
+  auto original = insertSource(*source);
+  TransferExecutor executor;
+  executor.closeAndDrain();
+  auto clone = ASSERT_OK(original.clone());
+  EXPECT_ERROR(folly::coro::blockingWait(executor.preparePromotion(
+                   std::move(clone), *destination_, connector_)),
+               Error::Code::SHUTDOWN_FAILED);
+  auto found = ASSERT_OK(folly::coro::blockingWait(source->find("key")));
+  ASSERT_TRUE(found.has_value());
+  EXPECT_EQ(found->data(), original->getMemory());
+  EXPECT_EQ(componentStats().allocate_.throughput_.calls_, 0);
+}
 
 TEST_F(TransferExecutorTest, TransfersItem) {
   TransferExecutor executor;

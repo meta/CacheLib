@@ -16,13 +16,19 @@
 
 #include "cachelib/interface/TransferExecutor.h"
 
+#include <folly/ScopeGuard.h>
+#include <folly/coro/Baton.h>
 #include <folly/coro/ViaIfAsync.h>
-#include <folly/coro/WithCancellation.h>
 #include <folly/executors/thread_factory/NamedThreadFactory.h>
 #include <folly/logging/xlog.h>
 
+#include <exception>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace facebook::cachelib::interface {
@@ -36,12 +42,20 @@ size_t validateNumThreads(size_t numThreads) {
   return numThreads;
 }
 
+struct Preparation {
+  std::optional<Result<AllocatedDescriptor>> result_;
+  folly::coro::Baton finished_;
+};
+
 } // namespace
 
 struct TransferExecutor::Transfer {
   // Destroy the payload before releasing its registration.
   InFlightTransfers::TransferToken token;
-  DetachedItem item;
+  ReadDescriptor source;
+  // Promotions return a prepared allocation to the lookup instead of
+  // publishing it here.
+  std::shared_ptr<Preparation> preparation;
 };
 
 TransferExecutor::TransferExecutor(size_t numThreads)
@@ -55,65 +69,128 @@ UnitResult TransferExecutor::submit(
     CacheComponent& destination,
     Connector& connector,
     InFlightTransfers::TransferToken token) noexcept {
-  Transfer transfer{std::move(token), std::move(item)};
+  Transfer transfer{std::move(token), ReadDescriptor(std::move(item)), {}};
   std::shared_lock lock{admissionMutex_};
   if (!accepting_) {
     return makeError(Error::Code::SHUTDOWN_FAILED,
                      "transfer executor is shutting down");
   }
 
-  auto cancellation = transfer.token.getCancellationToken();
   scope_.add(folly::coro::co_withExecutor(
-      &executor_,
-      folly::coro::co_withCancellation(
-          std::move(cancellation),
-          transferItem(std::move(transfer), destination, connector))));
+      &executor_, transferItem(std::move(transfer), destination, connector)));
   return folly::unit;
+}
+
+folly::coro::Task<Result<AllocatedDescriptor>>
+TransferExecutor::preparePromotion(ReadHandle source,
+                                   CacheComponent& destination,
+                                   Connector& connector) {
+  if (!source) {
+    co_return makeError(Error::Code::INVALID_ARGUMENTS,
+                        "empty promotion source");
+  }
+  auto preparation = std::make_shared<Preparation>();
+  {
+    std::shared_lock lock{admissionMutex_};
+    if (!accepting_) {
+      co_return makeError(Error::Code::SHUTDOWN_FAILED,
+                          "transfer executor is shutting down");
+    }
+    scope_.add(folly::coro::co_withExecutor(
+        &executor_,
+        transferItem(
+            Transfer{{}, ReadDescriptor(std::move(source)), preparation},
+            destination, connector)));
+  }
+  co_await preparation->finished_;
+  co_return std::move(*preparation->result_);
 }
 
 folly::coro::Task<void> TransferExecutor::transferItem(
     Transfer transfer, CacheComponent& destination, Connector& connector) {
-  auto& item = transfer.item;
-  co_await folly::coro::co_safe_point;
-  const auto key = item.getKey().str();
-  const auto creationTime = item.getCreationTime();
-  const auto expiryTime = item.getExpiryTime();
-  if (expiryTime != 0 && expiryTime <= creationTime) {
-    XLOG_EVERY_MS(WARN, 1000)
-        << "Dropping item " << key << " with invalid expiry time " << expiryTime
-        << " and creation time " << creationTime;
-    co_return;
-  }
-  const auto ttlSecs = expiryTime == 0 ? 0 : expiryTime - creationTime;
-  const auto size = item.getMemorySize();
+  auto& preparation = transfer.preparation;
+  // Notify after the local source and any failed allocation are released.
+  SCOPE_EXIT {
+    if (preparation) {
+      preparation->finished_.post();
+    }
+  };
 
-  auto allocated = co_await folly::coro::co_withCancellation(
-      folly::CancellationToken{},
-      destination.allocate(key, size, creationTime, ttlSecs));
-  co_await folly::coro::co_safe_point;
-  if (allocated.hasError()) {
-    XLOG_EVERY_MS(WARN, 1000) << "Failed to allocate destination for item "
-                              << key << ": " << allocated.error();
-    co_return;
-  }
+  // Submitted tasks do not inherit caller cancellation. Only eviction has a
+  // cancellation token here, and it is checked between component operations.
+  const auto cancellation = transfer.token.getCancellationToken();
+  std::string evictionKey;
+  auto reportFailure = [&](Error error) {
+    if (preparation) {
+      preparation->result_.emplace(folly::makeUnexpected(std::move(error)));
+    } else {
+      XLOG_EVERY_MS(WARN, 1000)
+          << "Failed to transfer item " << evictionKey << ": " << error;
+    }
+  };
 
-  auto moved = co_await folly::coro::co_withCancellation(
-      folly::CancellationToken{},
-      connector.transfer(ReadDescriptor(std::move(item)),
-                         std::move(allocated).value()));
-  co_await folly::coro::co_safe_point;
-  if (moved.hasError()) {
-    XLOG_EVERY_MS(WARN, 1000)
-        << "Failed to transfer item " << key << ": " << moved.error();
-    co_return;
-  }
+  auto reportException = [&](const char* message) {
+    if (preparation) {
+      reportFailure({Error::Code::FIND_FAILED, message});
+    } else {
+      XLOG_EVERY_MS(WARN, 1000)
+          << "Exception transferring item " << evictionKey << ": " << message;
+    }
+  };
 
-  auto inserted = co_await folly::coro::co_withCancellation(
-      folly::CancellationToken{},
-      destination.insertOrReplace(std::move(moved).value().release()));
-  if (inserted.hasError()) {
-    XLOG_EVERY_MS(WARN, 1000) << "Failed to insert transferred item " << key
-                              << ": " << inserted.error();
+  try {
+    auto source = std::move(transfer.source);
+    if (cancellation.isCancellationRequested()) {
+      co_return;
+    }
+    const auto key = source.key();
+    if (!preparation) {
+      evictionKey = key.str();
+    }
+    const auto creationTime = source.creationTime();
+    const auto expiryTime = source.expiryTime();
+    if (expiryTime != 0 && expiryTime <= creationTime) {
+      reportFailure({Error::Code::INVALID_ARGUMENTS,
+                     "transfer source has an invalid expiry time"});
+      co_return;
+    }
+    const auto ttlSecs = expiryTime == 0 ? 0 : expiryTime - creationTime;
+    auto allocated = co_await destination.allocate(key, source.size(),
+                                                   creationTime, ttlSecs);
+    if (cancellation.isCancellationRequested()) {
+      co_return;
+    }
+    if (allocated.hasError()) {
+      reportFailure(std::move(allocated).error());
+      co_return;
+    }
+
+    auto moved = co_await connector.transfer(std::move(source),
+                                             std::move(allocated).value());
+    if (cancellation.isCancellationRequested()) {
+      co_return;
+    }
+    if (moved.hasError()) {
+      reportFailure(std::move(moved).error());
+      co_return;
+    }
+    if (preparation) {
+      preparation->result_.emplace(std::move(moved));
+      co_return;
+    }
+
+    if (!transfer.token.tryStartPublication()) {
+      co_return;
+    }
+    auto inserted = co_await destination.insertOrReplace(
+        std::move(moved).value().release());
+    if (inserted.hasError()) {
+      reportFailure(std::move(inserted).error());
+    }
+  } catch (const std::exception& error) {
+    reportException(error.what());
+  } catch (...) {
+    reportException("unknown exception during transfer");
   }
 }
 

@@ -16,13 +16,12 @@
 
 #pragma once
 
+#include <folly/SharedMutex.h>
 #include <folly/coro/AsyncScope.h>
 #include <folly/coro/Task.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 
 #include <cstddef>
-#include <mutex>
-#include <shared_mutex>
 
 #include "cachelib/interface/CacheComponent.h"
 #include "cachelib/interface/Connector.h"
@@ -54,8 +53,8 @@ class TransferExecutor {
    *
    * Cancellation is checked before allocation, after allocation, and after
    * copying. Each started component/connector operation finishes normally.
-   * Cancellation after the final checkpoint may still allow insertion; this
-   * API does not order transfers against cache mutations.
+   * The final publication check rejects superseded transfers. A mutation
+   * admitted afterward waits for insertion and resource cleanup to finish.
    *
    * @return success if the transfer was accepted for asynchronous execution,
    * or SHUTDOWN_FAILED if shutdown has begun
@@ -64,6 +63,20 @@ class TransferExecutor {
                     CacheComponent& destination,
                     Connector& connector,
                     InFlightTransfers::TransferToken token) noexcept;
+
+  /**
+   * Allocate and copy a pinned source on the transfer executor without
+   * publishing the destination or removing the source.
+   *
+   * The caller retains its own source reference for final identity validation.
+   * Accepted preparation is drained by closeAndDrain(); awaiting it always
+   * waits for the copy and source-reference cleanup, regardless of caller
+   * cancellation. Allocation and copy failures, including exceptions from a
+   * component or connector, are reported as errors. Components and connector
+   * must outlive preparation and the returned destination allocation.
+   */
+  folly::coro::Task<Result<AllocatedDescriptor>> preparePromotion(
+      ReadHandle source, CacheComponent& destination, Connector& connector);
 
   /**
    * Stop accepting work. The first caller waits for every accepted transfer to
@@ -78,7 +91,7 @@ class TransferExecutor {
                                               Connector& connector);
 
   // Coordinates admission with shutdown without serializing submissions.
-  std::shared_mutex admissionMutex_;
+  folly::SharedMutex admissionMutex_;
   bool accepting_{true};
   folly::CPUThreadPoolExecutor executor_;
   folly::coro::AsyncScope scope_;
