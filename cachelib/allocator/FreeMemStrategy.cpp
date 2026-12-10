@@ -34,8 +34,7 @@ FreeMemStrategy::FreeMemStrategy(Config config)
 // 2. Pick the class we find with the most free memory past the threshold
 RebalanceContext FreeMemStrategy::pickVictimAndReceiverImpl(
     const CacheBase& cache, PoolId pid, const PoolStats& poolStats) {
-  const auto& pool = cache.getPool(pid);
-  if (pool.getUnAllocatedSlabMemory() >
+  if (cache.poolUnAllocatedSlabMemory(pid) >
       config_.maxUnAllocatedSlabs * Slab::kSize) {
     return kNoOpContext;
   }

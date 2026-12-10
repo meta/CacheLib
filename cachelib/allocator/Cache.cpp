@@ -21,6 +21,7 @@
 #include <mutex>
 
 #include "cachelib/allocator/RebalanceStrategy.h"
+#include "cachelib/allocator/memory/MemoryPool.h"
 #include "cachelib/common/PercentileStats.h"
 
 namespace facebook::cachelib {
@@ -29,6 +30,34 @@ void CacheBase::setRebalanceStrategy(
     PoolId pid, std::shared_ptr<RebalanceStrategy> strategy) {
   std::unique_lock<std::mutex> l(lock_);
   poolRebalanceStrategies_[pid] = std::move(strategy);
+}
+
+bool CacheBase::poolAllSlabsAllocated(PoolId poolId) const {
+  return getPool(poolId).allSlabsAllocated();
+}
+
+bool CacheBase::poolOverLimit(PoolId poolId) const {
+  return getPool(poolId).overLimit();
+}
+
+size_t CacheBase::poolCurrentUsedSize(PoolId poolId) const {
+  return getPool(poolId).getCurrentUsedSize();
+}
+
+size_t CacheBase::poolUsableSize(PoolId poolId) const {
+  return getPool(poolId).getPoolUsableSize();
+}
+
+size_t CacheBase::poolUnAllocatedSlabMemory(PoolId poolId) const {
+  return getPool(poolId).getUnAllocatedSlabMemory();
+}
+
+uint64_t CacheBase::poolNumSlabsAdvised(PoolId poolId) const {
+  return getPool(poolId).getNumSlabsAdvised();
+}
+
+MPStats CacheBase::poolMPStats(PoolId poolId) const {
+  return getPool(poolId).getStats();
 }
 
 std::shared_ptr<RebalanceStrategy> CacheBase::getRebalanceStrategy(

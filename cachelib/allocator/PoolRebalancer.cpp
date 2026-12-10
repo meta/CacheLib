@@ -89,7 +89,7 @@ void PoolRebalancer::releaseSlab(PoolId pid,
 }
 
 RebalanceContext PoolRebalancer::pickVictimByFreeAlloc(PoolId pid) const {
-  const auto& mpStats = cache_.getPool(pid).getStats();
+  const auto mpStats = cache_.poolMPStats(pid);
   uint64_t maxFreeAllocSlabs = 1;
   ClassId retId = Slab::kInvalidClassId;
   for (auto& id : mpStats.classIds) {
@@ -118,7 +118,7 @@ bool PoolRebalancer::tryRebalancing(PoolId pid, RebalanceStrategy& strategy) {
     }
   }
 
-  if (!cache_.getPool(pid).allSlabsAllocated()) {
+  if (!cache_.poolAllSlabsAllocated(pid)) {
     return false;
   }
 

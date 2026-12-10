@@ -164,11 +164,11 @@ size_t bytesToSlabs(size_t bytes) { return bytes / Slab::kSize; }
 } // namespace
 
 size_t MemoryMonitor::getPoolUsedSlabs(PoolId poolId) const noexcept {
-  return bytesToSlabs(cache_.getPool(poolId).getCurrentUsedSize());
+  return bytesToSlabs(cache_.poolCurrentUsedSize(poolId));
 }
 
 size_t MemoryMonitor::getPoolSlabs(PoolId poolId) const noexcept {
-  return bytesToSlabs(cache_.getPool(poolId).getPoolUsableSize());
+  return bytesToSlabs(cache_.poolUsableSize(poolId));
 }
 
 void MemoryMonitor::validatePoolIds(const CacheBase& cache,
@@ -406,7 +406,7 @@ void MemoryMonitor::reclaimObservedSlabs(size_t slabsToReclaim,
   // number of pools.
   std::vector<std::pair<PoolId, size_t>> pools;
   for (const auto poolId : poolIds) {
-    const auto advised = cache_.getPool(poolId).getNumSlabsAdvised();
+    const auto advised = cache_.poolNumSlabsAdvised(poolId);
     if (advised != 0) {
       pools.emplace_back(poolId, advised);
     }

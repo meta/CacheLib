@@ -132,7 +132,7 @@ ClassId LruTailAgeStrategy::pickReceiver(
 
 RebalanceContext LruTailAgeStrategy::pickVictimAndReceiverImpl(
     const CacheBase& cache, PoolId pid, const PoolStats& poolStats) {
-  if (!cache.getPool(pid).allSlabsAllocated()) {
+  if (!cache.poolAllSlabsAllocated(pid)) {
     XLOGF(DBG,
           "Pool Id: {}"
           " does not have all its slabs allocated"

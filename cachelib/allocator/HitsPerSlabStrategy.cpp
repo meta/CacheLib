@@ -199,7 +199,7 @@ ClassId HitsPerSlabStrategy::pickReceiver(const Config& config,
 // allowing rebalancing.
 RebalanceContext HitsPerSlabStrategy::pickVictimAndReceiverImpl(
     const CacheBase& cache, PoolId pid, const PoolStats& poolStats) {
-  if (!cache.getPool(pid).allSlabsAllocated()) {
+  if (!cache.poolAllSlabsAllocated(pid)) {
     XLOGF(DBG,
           "Pool Id: {}"
           " does not have all its slabs allocated"

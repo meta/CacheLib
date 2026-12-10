@@ -100,6 +100,17 @@ class CacheBase {
   // @param poolId    The pool id to query
   virtual const MemoryPool& getPool(PoolId poolId) const = 0;
 
+  // Pool state read by the pool rebalancer, resizer, memory monitor and the
+  // rebalance strategies. The defaults read getPool(); a cache that has no
+  // MemoryPool to return overrides them.
+  virtual bool poolAllSlabsAllocated(PoolId poolId) const;
+  virtual bool poolOverLimit(PoolId poolId) const;
+  virtual size_t poolCurrentUsedSize(PoolId poolId) const;
+  virtual size_t poolUsableSize(PoolId poolId) const;
+  virtual size_t poolUnAllocatedSlabMemory(PoolId poolId) const;
+  virtual uint64_t poolNumSlabsAdvised(PoolId poolId) const;
+  virtual MPStats poolMPStats(PoolId poolId) const;
+
   // Get Pool specific stats (regular pools). This includes stats from the
   // Memory Pool and also the cache.
   //

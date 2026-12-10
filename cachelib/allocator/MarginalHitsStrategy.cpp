@@ -29,7 +29,7 @@ MarginalHitsStrategy::MarginalHitsStrategy(Config config)
 RebalanceContext MarginalHitsStrategy::pickVictimAndReceiverImpl(
     const CacheBase& cache, PoolId pid, const PoolStats& poolStats) {
   const auto config = getConfigCopy();
-  if (!cache.getPool(pid).allSlabsAllocated()) {
+  if (!cache.poolAllSlabsAllocated(pid)) {
     XLOGF(DBG,
           "Pool Id: {} does not have all its slabs allocated"
           " and does not need rebalancing.",

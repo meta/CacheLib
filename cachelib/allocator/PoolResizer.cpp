@@ -43,7 +43,7 @@ void PoolResizer::work() {
     unsigned int numIterations = 0;
     while (numIterations < numSlabsPerIteration_) {
       // check if the pool still needs resizing after each iteration.
-      if (!cache_.getPool(poolId).overLimit()) {
+      if (!cache_.poolOverLimit(poolId)) {
         numIterations++;
         continue;
       }
