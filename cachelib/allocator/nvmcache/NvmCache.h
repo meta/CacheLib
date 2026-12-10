@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <stdexcept>
 #include <vector>
 
@@ -143,6 +144,19 @@ class NvmCache {
     // (Optional) This enables encryption on a device level. Everything we write
     // into the nvm device will be encrypted.
     std::shared_ptr<navy::DeviceEncryptor> deviceEncryptor{};
+
+    // (Optional) Creates the flash engine instead of createNavyCache, with the
+    // same arguments. Lets a process select an alternative navy::AbstractCache
+    // implementation at runtime.
+    using NavyFactory = std::function<std::unique_ptr<navy::AbstractCache>(
+        const navy::NavyConfig&,
+        navy::ExpiredCheck,
+        navy::DestructorCallback,
+        bool /* truncate */,
+        std::shared_ptr<navy::DeviceEncryptor>,
+        bool /* itemDestructorEnabled */,
+        const navy::NavyPersistParams&)>;
+    NavyFactory navyFactory{};
 
     // Whether or not to store full alloc-class sizes into NVM device.
     // If true, only store the orignal size the user requested.
@@ -1143,7 +1157,10 @@ NvmCache<C>::NvmCache(C& c,
       shmManager_(navyPersistParams.shmManager.has_value()
                       ? &navyPersistParams.shmManager.value().get()
                       : nullptr) {
-  navyCache_ = createNavyCache(
+  const typename Config::NavyFactory factory =
+      config_.navyFactory ? config_.navyFactory
+                          : typename Config::NavyFactory{createNavyCache};
+  navyCache_ = factory(
       config_.navyConfig,
       checkExpired_,
       [this](HashedKey hk, navy::BufferView v, navy::DestructorEvent e) {
