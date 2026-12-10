@@ -139,6 +139,9 @@ class Driver final : public AbstractCache {
   // ensure all pending jobs have been completed
   void drain() override;
 
+  // flush() waits for all scheduled jobs, including their callbacks.
+  void prepareShutdown() override {}
+
   // ensure all pending jobs have been completed and data has been flushed to
   // device(s).
   void flush() override;

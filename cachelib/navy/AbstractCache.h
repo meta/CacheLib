@@ -116,6 +116,11 @@ class AbstractCache {
   // Ensure all pending job have been completed
   virtual void drain() = 0;
 
+  // Called by NvmCache::shutDown() after it stops issuing new operations and
+  // before the shutdown flush and persist. Engines that defer callbacks use
+  // it to switch flush() and persist() to full quiescence.
+  virtual void prepareShutdown() = 0;
+
   // ensure all pending job have been completed and data has been flush to
   // device(s).
   virtual void flush() = 0;

@@ -1790,6 +1790,7 @@ template <typename C>
 bool NvmCache<C>::shutDown() {
   navyEnabled_ = false;
   try {
+    navyCache_->prepareShutdown();
     this->flushPendingOps();
 
     // Persist ATM to shared memory before persisting navy cache
