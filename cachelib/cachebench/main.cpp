@@ -14,13 +14,18 @@
  * limitations under the License.
  */
 
+#include <folly/String.h>
 #include <folly/io/async/EventBase.h>
 #include <folly/logging/LoggerDB.h>
 #include <gflags/gflags.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -60,6 +65,13 @@ DEFINE_string(progress_stats_file,
 DEFINE_int32(timeout_seconds,
              0,
              "Maximum allowed seconds for running test. 0 means no timeout");
+DEFINE_bool(mlockall,
+            false,
+            "Lock all current and future process memory, including cache "
+            "memory, as it is first touched, so the kernel cannot swap it out "
+            "or demote it to another memory tier. Exits if locking fails; "
+            "raise RLIMIT_MEMLOCK first, for example with "
+            "`prlimit --memlock=unlimited`.");
 
 struct sigaction act;
 std::vector<facebook::cachelib::cachebench::Runner> runnerInstances;
@@ -151,6 +163,26 @@ std::string getProgressStatsFileForInstance(size_t instanceIdx) {
   return (parent / newFilename).string();
 }
 
+// Returns false after printing why the memory could not be locked.
+bool lockProcessMemory() {
+#ifdef MCL_ONFAULT
+  if (::mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) == 0) {
+    struct rlimit limit{};
+    ::getrlimit(RLIMIT_MEMLOCK, &limit);
+    std::cout
+        << "Locked current and future process memory; RLIMIT_MEMLOCK="
+        << (limit.rlim_cur == RLIM_INFINITY ? std::string{"unlimited"}
+                                            : std::to_string(limit.rlim_cur))
+        << std::endl;
+    return true;
+  }
+  std::cout << "mlockall failed: " << folly::errnoStr(errno) << std::endl;
+#else
+  std::cout << "--mlockall needs mlockall(MCL_ONFAULT) support" << std::endl;
+#endif
+  return false;
+}
+
 bool runAllRunners(std::chrono::seconds progress) {
   std::cout << "Running " << runnerInstances.size() << " cachebench instance(s)"
             << std::endl;
@@ -213,6 +245,10 @@ int main(int argc, char** argv) {
 
   std::cout << "Welcome to OSS version of cachebench" << std::endl;
 #endif
+
+  if (FLAGS_mlockall && !lockProcessMemory()) {
+    return 1;
+  }
 
   try {
     const size_t numInstances = config->getNumInstances();
