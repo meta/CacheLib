@@ -25,8 +25,13 @@
 #include <vector>
 
 #include "cachelib/interface/CacheComponent.h"
+#include "cachelib/interface/InFlightTransfers.h"
+#include "cachelib/interface/TransferExecutor.h"
 
 namespace facebook::cachelib::interface {
+
+class Connector;
+class EvictionForwarder;
 
 /**
  * User-facing entry point to a composable cache.
@@ -53,6 +58,8 @@ class Cache {
   explicit Cache(std::unique_ptr<CacheComponent> component);
   // Components are ordered from ingress to the lowest tier.
   explicit Cache(std::vector<std::unique_ptr<CacheComponent>> components);
+  Cache(std::vector<std::unique_ptr<CacheComponent>> components,
+        std::unique_ptr<Connector> connector);
 
   Cache(const Cache&) = delete;
   Cache& operator=(const Cache&) = delete;
@@ -62,7 +69,7 @@ class Cache {
   // would leave it dereferencing the moved-from Cache's empty components_.
   Cache(Cache&&) = delete;
   Cache& operator=(Cache&&) = delete;
-  ~Cache() = default;
+  ~Cache();
 
   /**
    * Allocate space for a new item.
@@ -112,6 +119,9 @@ class Cache {
    * This performs a full lookup and may update the cache's access policy. It
    * is not a cheap probe: flash-backed caches read and materialize the value.
    *
+   * A single component may report a hit with a detached descriptor. With
+   * multiple tiers this follows find(), which can promote a lower-tier hit.
+   *
    * @param key cache item key
    * @return whether the item exists, or an error
    */
@@ -119,6 +129,11 @@ class Cache {
 
   /**
    * Find an item for read-only access.
+   *
+   * A lower-tier hit can be promoted. The source remains indexed until the
+   * destination publishes the copy. The promotion then removes only the
+   * exact source item that it copied. A traversal may see both copies while
+   * that removal is in progress.
    *
    * @param key cache item key
    * @return a ReadHandle if found, std::nullopt if absent, or an error
@@ -139,8 +154,10 @@ class Cache {
   /**
    * Iterate over non-expired items in the cache.
    *
-   * There are no consistency guarantees with concurrent inserts, updates, or
-   * removals. Consume the returned generator as follows:
+   * Multi-tier iteration walks each component directly without promoting
+   * items. This is a best-effort traversal: concurrent inserts, removals, or
+   * transfers can cause missing or duplicate keys.
+   * Consume the returned generator as follows:
    *
    * auto items = cache.iterator();
    * while (auto item = co_await items.next()) {
@@ -184,6 +201,19 @@ class Cache {
   UnitResult shutdown();
 
  private:
+  using FindResult = InFlightTransfers::LookupResult;
+  folly::coro::Task<FindResult> findIngress(Key key);
+  folly::coro::Task<InFlightTransfers::LookupOutcome> runLookup(
+      Key key, const InFlightTransfers::LookupScan& scan);
+  folly::coro::Task<InFlightTransfers::LookupOutcome> promote(
+      size_t sourceIndex,
+      ReadHandle source,
+      const InFlightTransfers::TransferToken& token);
+
+  InFlightTransfers inFlight_;
+  std::unique_ptr<Connector> connector_;
+  std::optional<TransferExecutor> executor_;
+  std::vector<std::unique_ptr<EvictionForwarder>> forwarders_;
   std::vector<std::unique_ptr<CacheComponent>> components_;
   bool shutDown_{false};
 };

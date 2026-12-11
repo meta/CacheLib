@@ -23,9 +23,13 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
+#include "cachelib/allocator/CacheAllocator.h"
 #include "cachelib/common/Time.h"
 #include "cachelib/interface/Cache.h"
+#include "cachelib/interface/DetachedItem.h"
+#include "cachelib/interface/components/RAMCacheComponent.h"
 #include "cachelib/interface/components/tests/CacheComponentFactory.h"
 #include "cachelib/interface/tests/Utils.h"
 
@@ -37,6 +41,153 @@ using namespace facebook::cachelib::interface::test;
 namespace {
 
 constexpr uint32_t kTtlSecs{3600};
+
+class DetachedLookupRAM : public RAMCacheComponent {
+ public:
+  explicit DetachedLookupRAM(RAMCacheComponent&& component)
+      : RAMCacheComponent(std::move(component)) {}
+
+  folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
+      Key key) override {
+    ++asyncFinds;
+    if (key == Key{"error"}) {
+      co_return makeError(Error::Code::FIND_FAILED, "injected lookup error");
+    }
+    auto result = co_await RAMCacheComponent::find(key);
+    if (!result || !result->has_value()) {
+      co_return result;
+    }
+    auto handle = std::move(**result).release();
+    co_return ReadDescriptor(DetachedItem(*handle));
+  }
+
+  int asyncFinds{0};
+};
+
+class RejectingInsertRAM : public RAMCacheComponent {
+ public:
+  explicit RejectingInsertRAM(RAMCacheComponent&& component)
+      : RAMCacheComponent(std::move(component)) {}
+
+  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+      AllocatedHandle&&) override {
+    co_return makeError(Error::Code::INSERT_FAILED, "injected insert error");
+  }
+};
+
+class ThrowingRemoveRAM : public RAMCacheComponent {
+ public:
+  explicit ThrowingRemoveRAM(RAMCacheComponent&& component)
+      : RAMCacheComponent(std::move(component)) {}
+
+  using RAMCacheComponent::remove;
+  folly::coro::Task<Result<bool>> remove(ReadHandle&&) override {
+    co_await folly::coro::co_safe_point;
+    throw std::runtime_error("injected remove failure");
+  }
+};
+
+CO_TEST(CacheConfigurationTest, FailedPromotionInsertKeepsSourceIndexed) {
+  RAMCacheFactory factory;
+  auto native = factory.create();
+  auto ingress = std::make_unique<RejectingInsertRAM>(
+      std::move(static_cast<RAMCacheComponent&>(*native)));
+  auto lower = factory.create();
+  auto& source = *lower;
+  auto item = CO_ASSERT_OK(co_await source.allocate("hit", 0, 0, 0));
+  CO_ASSERT_OK(co_await source.insert(std::move(item).release()));
+  std::vector<std::unique_ptr<CacheComponent>> components;
+  components.reserve(2);
+  components.push_back(std::move(ingress));
+  components.push_back(std::move(lower));
+  Cache cache(std::move(components));
+
+  auto result = co_await cache.find("hit");
+  CO_ASSERT_TRUE(result.hasError());
+  EXPECT_EQ(result.error().code_, Error::Code::INSERT_FAILED);
+  EXPECT_TRUE(CO_ASSERT_OK(co_await source.find("hit")).has_value());
+  EXPECT_OK(cache.shutdown());
+}
+
+CO_TEST(CacheConfigurationTest, FailedSourceRemovalRollsBackPromotion) {
+  RAMCacheFactory factory;
+  auto ingress = factory.create();
+  auto& ingressTier = *ingress;
+  auto native = factory.create();
+  auto lower = std::make_unique<ThrowingRemoveRAM>(
+      std::move(static_cast<RAMCacheComponent&>(*native)));
+  auto& source = *lower;
+  auto item = CO_ASSERT_OK(co_await source.allocate("hit", 0, 0, 0));
+  CO_ASSERT_OK(co_await source.insert(std::move(item).release()));
+  std::vector<std::unique_ptr<CacheComponent>> components;
+  components.reserve(2);
+  components.push_back(std::move(ingress));
+  components.push_back(std::move(lower));
+  Cache cache(std::move(components));
+
+  auto result = co_await cache.find("hit");
+  CO_ASSERT_TRUE(result.hasError());
+  EXPECT_EQ(result.error().code_, Error::Code::FIND_FAILED);
+  EXPECT_EQ(result.error().error_, "injected remove failure");
+  EXPECT_FALSE(CO_ASSERT_OK(co_await ingressTier.find("hit")).has_value());
+  EXPECT_TRUE(CO_ASSERT_OK(co_await source.find("hit")).has_value());
+  EXPECT_OK(cache.shutdown());
+}
+
+CO_TEST(CacheConfigurationTest, SingleComponentExistsAcceptsDetachedHits) {
+  RAMCacheFactory factory;
+  auto native = factory.create();
+  auto component = std::make_unique<DetachedLookupRAM>(
+      std::move(static_cast<RAMCacheComponent&>(*native)));
+  auto& observed = *component;
+  Cache cache(std::move(component));
+  auto allocated = CO_ASSERT_OK(
+      co_await cache.allocate("hit", 0, util::getCurrentTimeSec(), kTtlSecs));
+  CO_ASSERT_OK(co_await cache.insert(std::move(allocated)));
+
+  EXPECT_TRUE(CO_ASSERT_OK(co_await cache.exists("hit")));
+  EXPECT_FALSE(CO_ASSERT_OK(co_await cache.exists("miss")));
+  auto error = co_await cache.exists("error");
+  CO_ASSERT_TRUE(error.hasError());
+  EXPECT_EQ(error.error().code_, Error::Code::FIND_FAILED);
+  EXPECT_EQ(error.error().error_, "injected lookup error");
+  EXPECT_EQ(observed.asyncFinds, 3);
+  auto found = co_await cache.find("hit");
+  CO_ASSERT_TRUE(found.hasError());
+  EXPECT_EQ(found.error().code_, Error::Code::UNIMPLEMENTED);
+  EXPECT_OK(cache.shutdown());
+}
+
+CO_TEST(CacheConfigurationTest, IteratorLeavesItemsInTheirOriginalTiers) {
+  RAMCacheFactory factory;
+  std::vector<std::unique_ptr<CacheComponent>> components;
+  components.reserve(2);
+  components.push_back(factory.create());
+  components.push_back(factory.create());
+  auto& ingress = *components[0];
+  auto& lower = *components[1];
+  auto seed = [](CacheComponent& tier, Key key) -> folly::coro::Task<void> {
+    auto item = CO_ASSERT_OK(
+        co_await tier.allocate(key, 0, util::getCurrentTimeSec(), kTtlSecs));
+    CO_ASSERT_OK(co_await tier.insert(std::move(item).release()));
+  };
+  co_await seed(ingress, "ingress");
+  co_await seed(lower, "lower");
+  Cache cache(std::move(components));
+
+  {
+    auto iterator = cache.iterator();
+    std::vector<std::string> keys;
+    while (auto item = co_await iterator.next()) {
+      keys.push_back((*item)->getKey().str());
+    }
+    EXPECT_EQ(keys, (std::vector<std::string>{"ingress", "lower"}));
+  }
+
+  EXPECT_FALSE(CO_ASSERT_OK(co_await ingress.find("lower")).has_value());
+  EXPECT_TRUE(CO_ASSERT_OK(co_await lower.find("lower")).has_value());
+  EXPECT_OK(cache.shutdown());
+}
 
 template <typename FactoryType>
 class CacheTest : public ::testing::Test {
