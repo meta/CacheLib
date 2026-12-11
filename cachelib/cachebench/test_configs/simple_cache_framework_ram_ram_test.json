@@ -1,5 +1,6 @@
 {
   "cache_config": {
+    "cacheFrameworkTransferThreads": 2,
     "cacheFrameworkComponents": [
       {
         "allocator": "RAM",

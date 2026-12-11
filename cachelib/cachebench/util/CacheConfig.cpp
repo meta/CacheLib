@@ -17,6 +17,7 @@
 #include "cachelib/cachebench/util/CacheConfig.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "cachelib/allocator/HitsPerSlabStrategy.h"
 #include "cachelib/allocator/LruTailAgeStrategy.h"
@@ -27,6 +28,15 @@ namespace cachelib {
 namespace cachebench {
 CacheConfig::CacheConfig(const folly::dynamic& configJson) {
   JSONSetVal(configJson, allocator);
+  if (const auto* threads =
+          configJson.get_ptr("cacheFrameworkTransferThreads")) {
+    if (!threads->isInt() || threads->getInt() <= 0 ||
+        !std::in_range<size_t>(threads->getInt())) {
+      throw std::invalid_argument(
+          "cacheFrameworkTransferThreads must be a positive integer");
+    }
+    cacheFrameworkTransferThreads = static_cast<size_t>(threads->getInt());
+  }
   if (const auto* components = configJson.get_ptr("cacheFrameworkComponents")) {
     if (!components->isArray()) {
       folly::throw_exception<folly::TypeError>("array", components->type());
@@ -42,6 +52,10 @@ CacheConfig::CacheConfig(const folly::dynamic& configJson) {
       if (component.get_ptr("cacheFrameworkComponents")) {
         throw std::invalid_argument(
             "cacheFrameworkComponents must not contain nested topologies");
+      }
+      if (component.get_ptr("cacheFrameworkTransferThreads")) {
+        throw std::invalid_argument(
+            "cacheFrameworkTransferThreads belongs in the outer cache_config");
       }
       CacheConfig componentConfig{component};
       if (componentConfig.allocator != "RAM" &&
@@ -233,7 +247,7 @@ CacheConfig::CacheConfig(const folly::dynamic& configJson) {
   // if you added new fields to the configuration, update the JSONSetVal
   // to make them available for the json configs and increment the size
   // below
-  checkCorrectSize<CacheConfig, 1216>();
+  checkCorrectSize<CacheConfig, 1232>();
 
   if (numPools != poolSizes.size()) {
     throw std::invalid_argument(fmt::format(

@@ -13,7 +13,9 @@ self-checking payloads; every GET hit verifies the key, payload size, and bytes.
 The churn configurations give ingress a 1 MiB allocation class for 64-byte
 payloads. This deliberately creates a small number of ingress slots while lower
 RAM retains the full key space. These are correctness workloads, not throughput
-or memory-efficiency benchmarks. Values do not expire.
+or memory-efficiency benchmarks. Values do not expire. The read-churn config
+sets `cacheFrameworkTransferThreads` to 2 in `cache_config` to exercise two
+transfer workers. It does not change the workload thread count in `test_config`.
 
 Build CacheBench and run each configuration separately:
 

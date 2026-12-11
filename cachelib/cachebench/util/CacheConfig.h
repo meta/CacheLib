@@ -17,6 +17,8 @@
 #pragma once
 
 #include <any>
+#include <cstddef>
+#include <optional>
 
 #include "cachelib/allocator/CacheAllocator.h"
 #include "cachelib/allocator/RebalanceStrategy.h"
@@ -95,6 +97,10 @@ struct CacheConfig : public JSONConfig {
   // the top cache; adjacent components are connected for eviction and lookup.
   // Empty preserves the single-component configuration on this CacheConfig.
   std::vector<CacheConfig> cacheFrameworkComponents;
+  // Transfer threads shared by promotions and demotions in a multi-tier cache.
+  // Unset uses the Cache default. This is a topology setting, not a tier
+  // setting.
+  std::optional<size_t> cacheFrameworkTransferThreads;
 
   // if set, we will persist the cache across cachebench runs. The directory
   // is used to store some metadata about the cache.

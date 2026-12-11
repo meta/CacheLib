@@ -93,6 +93,30 @@ TEST(CacheConfigTest, ParsesOrderedFrameworkComponents) {
   EXPECT_EQ(16, config.cacheFrameworkComponents[1].cacheSizeMB);
 }
 
+TEST(CacheConfigTest, ParsesFrameworkTransferThreads) {
+  const CacheConfig defaults{folly::dynamic::object()};
+  EXPECT_FALSE(defaults.cacheFrameworkTransferThreads.has_value());
+
+  const CacheConfig config{
+      folly::dynamic::object("cacheFrameworkTransferThreads", 4)};
+  ASSERT_TRUE(config.cacheFrameworkTransferThreads.has_value());
+  EXPECT_EQ(4, *config.cacheFrameworkTransferThreads);
+}
+
+TEST(CacheConfigTest, RejectsInvalidFrameworkTransferThreads) {
+  for (const auto& threads : folly::dynamic::array(0, -1, 2.5, "4")) {
+    EXPECT_THROW(CacheConfig{folly::dynamic::object(
+                     "cacheFrameworkTransferThreads", threads)},
+                 std::invalid_argument);
+  }
+  EXPECT_THROW(
+      CacheConfig{folly::dynamic::object(
+          "cacheFrameworkComponents",
+          folly::dynamic::array(folly::dynamic::object("allocator", "RAM")(
+              "cacheFrameworkTransferThreads", 4)))},
+      std::invalid_argument);
+}
+
 TEST(CacheConfigTest, RejectsInvalidFrameworkComponents) {
   EXPECT_THROW(CacheConfig{folly::dynamic::object("cacheFrameworkComponents",
                                                   folly::dynamic::array())},

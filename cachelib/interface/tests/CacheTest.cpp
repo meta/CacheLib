@@ -87,6 +87,14 @@ class ThrowingRemoveRAM : public RAMCacheComponent {
   }
 };
 
+TEST(CacheConfigurationTest, RejectsZeroTransferThreads) {
+  RAMCacheFactory factory;
+  std::vector<std::unique_ptr<CacheComponent>> components;
+  components.push_back(factory.create());
+  components.push_back(factory.create());
+  EXPECT_THROW((void)Cache(std::move(components), 0u), std::invalid_argument);
+}
+
 CO_TEST(CacheConfigurationTest, FailedPromotionInsertKeepsSourceIndexed) {
   RAMCacheFactory factory;
   auto native = factory.create();

@@ -53,7 +53,9 @@ CacheFrameworkInstance createCacheFramework(const CacheConfig& config) {
       addComponent(componentConfig);
     }
   }
-  result.cache_ = std::make_unique<interface::Cache>(std::move(components));
+  result.cache_ = std::make_unique<interface::Cache>(
+      std::move(components), config.cacheFrameworkTransferThreads.value_or(
+                                 interface::Cache::kDefaultTransferThreads));
   return result;
 }
 

@@ -19,6 +19,7 @@
 #include <folly/coro/AsyncGenerator.h>
 #include <folly/coro/Task.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -61,11 +62,16 @@ class EvictionForwarder;
  */
 class Cache {
  public:
+  static constexpr size_t kDefaultTransferThreads{1};
+
   explicit Cache(std::unique_ptr<CacheComponent> component);
-  // Components are ordered from ingress to the lowest tier.
-  explicit Cache(std::vector<std::unique_ptr<CacheComponent>> components);
+  // Components are ordered from ingress to the lowest tier. transferThreads
+  // must be positive; a single-component cache does not start a transfer pool.
+  explicit Cache(std::vector<std::unique_ptr<CacheComponent>> components,
+                 size_t transferThreads = kDefaultTransferThreads);
   Cache(std::vector<std::unique_ptr<CacheComponent>> components,
-        std::unique_ptr<Connector> connector);
+        std::unique_ptr<Connector> connector,
+        size_t transferThreads = kDefaultTransferThreads);
 
   Cache(const Cache&) = delete;
   Cache& operator=(const Cache&) = delete;

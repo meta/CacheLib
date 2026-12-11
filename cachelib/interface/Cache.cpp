@@ -36,11 +36,15 @@ Cache::Cache(std::unique_ptr<CacheComponent> component) {
   components_.push_back(std::move(component));
 }
 
-Cache::Cache(std::vector<std::unique_ptr<CacheComponent>> components)
-    : Cache(std::move(components), std::make_unique<MemcpyConnector>()) {}
+Cache::Cache(std::vector<std::unique_ptr<CacheComponent>> components,
+             size_t transferThreads)
+    : Cache(std::move(components),
+            std::make_unique<MemcpyConnector>(),
+            transferThreads) {}
 
 Cache::Cache(std::vector<std::unique_ptr<CacheComponent>> components,
-             std::unique_ptr<Connector> connector)
+             std::unique_ptr<Connector> connector,
+             size_t transferThreads)
     : connector_(std::move(connector)), components_(std::move(components)) {
   if (components_.empty()) {
     throw std::invalid_argument("Cache requires at least one component");
@@ -53,6 +57,9 @@ Cache::Cache(std::vector<std::unique_ptr<CacheComponent>> components,
   if (!connector_) {
     throw std::invalid_argument("Cache requires a non-null connector");
   }
+  if (transferThreads == 0) {
+    throw std::invalid_argument("transferThreads must be positive");
+  }
   if (components_.size() > 1) {
     for (const auto& component : components_) {
       if (!component->supportsExclusiveTransfers()) {
@@ -60,7 +67,7 @@ Cache::Cache(std::vector<std::unique_ptr<CacheComponent>> components,
             "composed components must support exclusive retained transfers");
       }
     }
-    executor_.emplace(1, compositionStats_);
+    executor_.emplace(transferThreads, compositionStats_);
     for (size_t i = 0; i + 1 < components_.size(); ++i) {
       forwarders_.push_back(std::make_unique<EvictionForwarder>(
           inFlight_, *executor_, *components_[i + 1], *connector_,

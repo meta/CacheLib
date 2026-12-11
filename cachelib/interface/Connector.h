@@ -32,7 +32,8 @@ class Connector {
   virtual ~Connector() = default;
 
   /**
-   * Transfer a cache item from the source to the destination.
+   * Transfer a cache item from the source to the destination. A Cache with
+   * multiple transfer threads may call this concurrently for different keys.
    *
    * @param source describes where to read the item's bytes from
    * @param destination describes where to write the item's bytes to

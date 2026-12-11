@@ -581,7 +581,8 @@ TEST(CacheFrameworkStressorTest, RamRamConcurrentMutationsPreserveValues) {
   auto top = makeCacheConfig();
   top.cacheSizeMB = 16;
   top.allocSizes = {1024 * 1024};
-  CacheConfig config;
+  CacheConfig config{
+      folly::dynamic::object("cacheFrameworkTransferThreads", 4)};
   config.cacheFrameworkComponents = {top, makeCacheConfig()};
   auto instance = createCacheFramework(config);
   auto& cache = *instance.cache_;
