@@ -49,7 +49,31 @@ struct Preparation {
 
 } // namespace
 
+struct TransferExecutor::Activity {
+  explicit Activity(TransferExecutor& owner) : executor(&owner) {
+    std::lock_guard lock{executor->activityMutex_};
+    ++executor->pendingWork_;
+  }
+  Activity(const Activity&) = delete;
+  Activity& operator=(const Activity&) = delete;
+  Activity(Activity&& other) noexcept
+      : executor(std::exchange(other.executor, nullptr)) {}
+  Activity& operator=(Activity&&) = delete;
+  ~Activity() {
+    if (executor) {
+      std::lock_guard lock{executor->activityMutex_};
+      if (--executor->pendingWork_ == 0) {
+        executor->activityFinished_.notify_all();
+      }
+    }
+  }
+
+  TransferExecutor* executor;
+};
+
 struct TransferExecutor::Transfer {
+  // Last to release, after payload cleanup and token waiter resumption.
+  Activity activity;
   // Destroy the payload before releasing its registration.
   InFlightTransfers::TransferToken token;
   ReadDescriptor source;
@@ -58,8 +82,10 @@ struct TransferExecutor::Transfer {
   std::shared_ptr<Preparation> preparation;
 };
 
-TransferExecutor::TransferExecutor(size_t numThreads)
-    : executor_(validateNumThreads(numThreads),
+TransferExecutor::TransferExecutor(
+    size_t numThreads, std::shared_ptr<CompositionStatsCollector> stats)
+    : stats_(std::move(stats)),
+      executor_(validateNumThreads(numThreads),
                 std::make_shared<folly::NamedThreadFactory>("transfer")) {}
 
 TransferExecutor::~TransferExecutor() { closeAndDrain(); }
@@ -69,15 +95,18 @@ UnitResult TransferExecutor::submit(
     CacheComponent& destination,
     Connector& connector,
     InFlightTransfers::TransferToken token) noexcept {
-  Transfer transfer{std::move(token), ReadDescriptor(std::move(item)), {}};
+  Transfer transfer{
+      Activity{*this}, std::move(token), ReadDescriptor(std::move(item)), {}};
   std::shared_lock lock{admissionMutex_};
   if (!accepting_) {
+    stats_->evictionsFailed.inc();
     return makeError(Error::Code::SHUTDOWN_FAILED,
                      "transfer executor is shutting down");
   }
 
   scope_.add(folly::coro::co_withExecutor(
       &executor_, transferItem(std::move(transfer), destination, connector)));
+  stats_->evictionsSubmitted.inc();
   return folly::unit;
 }
 
@@ -98,9 +127,11 @@ TransferExecutor::preparePromotion(ReadHandle source,
     }
     scope_.add(folly::coro::co_withExecutor(
         &executor_,
-        transferItem(
-            Transfer{{}, ReadDescriptor(std::move(source)), preparation},
-            destination, connector)));
+        transferItem(Transfer{Activity{*this},
+                              {},
+                              ReadDescriptor(std::move(source)),
+                              preparation},
+                     destination, connector)));
   }
   co_await preparation->finished_;
   co_return std::move(*preparation->result_);
@@ -109,10 +140,20 @@ TransferExecutor::preparePromotion(ReadHandle source,
 folly::coro::Task<void> TransferExecutor::transferItem(
     Transfer transfer, CacheComponent& destination, Connector& connector) {
   auto& preparation = transfer.preparation;
+  auto& stats = *stats_;
+  bool published = false;
+  bool cancelled = false;
+  bool publicationStarted = false;
   // Notify after the local source and any failed allocation are released.
   SCOPE_EXIT {
     if (preparation) {
       preparation->finished_.post();
+    } else if (!published) {
+      if (cancelled) {
+        stats.evictionsCancelled.inc();
+      } else {
+        stats.evictionsFailed.inc();
+      }
     }
   };
 
@@ -141,9 +182,11 @@ folly::coro::Task<void> TransferExecutor::transferItem(
   try {
     auto source = std::move(transfer.source);
     if (cancellation.isCancellationRequested()) {
+      cancelled = true;
       co_return;
     }
     const auto key = source.key();
+    const auto size = source.size();
     if (!preparation) {
       evictionKey = key.str();
     }
@@ -158,6 +201,7 @@ folly::coro::Task<void> TransferExecutor::transferItem(
     auto allocated = co_await destination.allocate(key, source.size(),
                                                    creationTime, ttlSecs);
     if (cancellation.isCancellationRequested()) {
+      cancelled = true;
       co_return;
     }
     if (allocated.hasError()) {
@@ -168,6 +212,7 @@ folly::coro::Task<void> TransferExecutor::transferItem(
     auto moved = co_await connector.transfer(std::move(source),
                                              std::move(allocated).value());
     if (cancellation.isCancellationRequested()) {
+      cancelled = true;
       co_return;
     }
     if (moved.hasError()) {
@@ -180,18 +225,31 @@ folly::coro::Task<void> TransferExecutor::transferItem(
     }
 
     if (!transfer.token.tryStartPublication()) {
+      cancelled = true;
       co_return;
     }
+    publicationStarted = true;
     auto inserted = co_await destination.insertOrReplace(
         std::move(moved).value().release());
     if (inserted.hasError()) {
       reportFailure(std::move(inserted).error());
+    } else {
+      published = true;
+      stats.evictionsPublished.inc();
+      stats.evictionBytes.add(size);
     }
   } catch (const std::exception& error) {
+    cancelled = !publicationStarted && cancellation.isCancellationRequested();
     reportException(error.what());
   } catch (...) {
+    cancelled = !publicationStarted && cancellation.isCancellationRequested();
     reportException("unknown exception during transfer");
   }
+}
+
+void TransferExecutor::drain() {
+  std::unique_lock lock{activityMutex_};
+  activityFinished_.wait(lock, [this] { return pendingWork_ == 0; });
 }
 
 void TransferExecutor::closeAndDrain() noexcept {

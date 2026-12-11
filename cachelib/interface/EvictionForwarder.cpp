@@ -26,11 +26,40 @@
 
 namespace facebook::cachelib::interface {
 
-EvictionForwarder::EvictionForwarder(InFlightTransfers& transfers,
-                                     TransferExecutor& executor,
-                                     CacheComponent& destination,
-                                     Connector& connector) noexcept
-    : transfers_(transfers),
+namespace {
+
+struct PendingEviction {
+  PendingEviction(std::shared_ptr<CompositionStatsCollector> statsValue,
+                  InFlightTransfers::TransferToken tokenValue)
+      : stats(std::move(statsValue)), token(std::move(tokenValue)) {}
+  PendingEviction(const PendingEviction&) = delete;
+  PendingEviction& operator=(const PendingEviction&) = delete;
+  PendingEviction(PendingEviction&& other) noexcept
+      : stats(std::move(other.stats)),
+        token(std::move(other.token)),
+        pending(std::exchange(other.pending, false)) {}
+  PendingEviction& operator=(PendingEviction&&) = delete;
+  ~PendingEviction() {
+    if (pending) {
+      stats->evictionsDiscarded.inc();
+    }
+  }
+
+  std::shared_ptr<CompositionStatsCollector> stats;
+  InFlightTransfers::TransferToken token;
+  bool pending{true};
+};
+
+} // namespace
+
+EvictionForwarder::EvictionForwarder(
+    InFlightTransfers& transfers,
+    TransferExecutor& executor,
+    CacheComponent& destination,
+    Connector& connector,
+    std::shared_ptr<CompositionStatsCollector> stats) noexcept
+    : stats_(std::move(stats)),
+      transfers_(transfers),
       executor_(executor),
       destination_(destination),
       connector_(connector) {}
@@ -49,23 +78,29 @@ EvictionCompletion EvictionForwarder::prepare(
     return mark();
   });
   if (!token) {
+    stats_->evictionsRejected.inc();
     if (!markCalled) {
       (void)mark();
     }
     return {};
   }
 
-  return [this,
-          token = std::move(token)](const CacheItem& evicted) mutable noexcept {
-    auto transfer = std::exchange(token, std::nullopt);
-    if (!transfer ||
-        transfer->getCancellationToken().isCancellationRequested()) {
+  stats_->evictionsAdmitted.inc();
+  return [this, state = PendingEviction{stats_, std::move(*token)}](
+             const CacheItem& evicted) mutable noexcept {
+    if (!std::exchange(state.pending, false)) {
+      return;
+    }
+    auto transfer = std::move(state.token);
+    if (transfer.getCancellationToken().isCancellationRequested()) {
+      stats_->evictionsCancelled.inc();
       return;
     }
     try {
       (void)executor_.submit(DetachedItem(evicted), destination_, connector_,
-                             std::move(*transfer));
+                             std::move(transfer));
     } catch (const std::exception& e) {
+      stats_->evictionsFailed.inc();
       XLOG_EVERY_MS(WARN, 1000) << "Could not snapshot eviction: " << e.what();
     }
   };

@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "cachelib/interface/CacheComponent.h"
+#include "cachelib/interface/CompositionStats.h"
 #include "cachelib/interface/InFlightTransfers.h"
 #include "cachelib/interface/TransferExecutor.h"
 
@@ -205,6 +206,14 @@ class Cache {
    */
   UnitResult shutdown();
 
+  // Stop user operations before draining. Background transfers may enqueue
+  // further transfers; all finish before this returns, with admission open.
+  void drainTransfers();
+
+  CompositionStats getCompositionStats() const {
+    return CompositionStats{*compositionStats_};
+  }
+
  private:
   using FindResult = InFlightTransfers::LookupResult;
   bool isInIngress(const Handle& handle) const noexcept;
@@ -212,6 +221,7 @@ class Cache {
   // whether any component removed it, or the first error.
   folly::coro::Task<Result<bool>> removeFromComponents(Key key, size_t first);
   folly::coro::Task<FindResult> findIngress(Key key);
+  folly::coro::Task<FindResult> findImpl(Key key);
   folly::coro::Task<InFlightTransfers::LookupOutcome> runLookup(
       Key key, const InFlightTransfers::LookupScan& scan);
   folly::coro::Task<InFlightTransfers::LookupOutcome> promote(
@@ -219,7 +229,9 @@ class Cache {
       ReadHandle source,
       const InFlightTransfers::TransferToken& token);
 
-  InFlightTransfers inFlight_;
+  std::shared_ptr<CompositionStatsCollector> compositionStats_{
+      std::make_shared<CompositionStatsCollector>()};
+  InFlightTransfers inFlight_{compositionStats_};
   std::unique_ptr<Connector> connector_;
   std::optional<TransferExecutor> executor_;
   std::vector<std::unique_ptr<EvictionForwarder>> forwarders_;

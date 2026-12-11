@@ -21,6 +21,7 @@
 #include <folly/coro/Task.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 
+#include <condition_variable>
 #include <cstddef>
 
 #include "cachelib/interface/CacheComponent.h"
@@ -37,7 +38,9 @@ namespace facebook::cachelib::interface {
  */
 class TransferExecutor {
  public:
-  explicit TransferExecutor(size_t numThreads = 1);
+  explicit TransferExecutor(size_t numThreads = 1,
+                            std::shared_ptr<CompositionStatsCollector> stats =
+                                std::make_shared<CompositionStatsCollector>());
   ~TransferExecutor();
 
   TransferExecutor(const TransferExecutor&) = delete;
@@ -79,16 +82,29 @@ class TransferExecutor {
       ReadHandle source, CacheComponent& destination, Connector& connector);
 
   /**
+   * Wait for accepted work, its cleanup, and any transfers it creates.
+   * Admission remains open. Call only after external producers stop, from a
+   * thread other than an executor worker.
+   */
+  void drain();
+
+  /**
    * Stop accepting work. The first caller waits for every accepted transfer to
    * finish. Concurrent callers return once shutdown has begun.
    */
   void closeAndDrain() noexcept;
 
  private:
+  struct Activity;
   struct Transfer;
-  static folly::coro::Task<void> transferItem(Transfer transfer,
-                                              CacheComponent& destination,
-                                              Connector& connector);
+  folly::coro::Task<void> transferItem(Transfer transfer,
+                                       CacheComponent& destination,
+                                       Connector& connector);
+
+  std::shared_ptr<CompositionStatsCollector> stats_;
+  std::mutex activityMutex_;
+  std::condition_variable activityFinished_;
+  size_t pendingWork_{0};
 
   // Coordinates admission with shutdown without serializing submissions.
   folly::SharedMutex admissionMutex_;

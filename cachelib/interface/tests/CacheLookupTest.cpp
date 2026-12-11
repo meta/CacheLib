@@ -92,7 +92,11 @@ class ObservedRAM final : public RAMCacheComponent {
     if (auto* pause = nextMutationPause.exchange(nullptr)) {
       co_await pause->wait();
     }
-    co_return co_await RAMCacheComponent::insert(std::move(handle));
+    auto inserted = co_await RAMCacheComponent::insert(std::move(handle));
+    if (auto* pause = nextInsertPause.exchange(nullptr)) {
+      co_await pause->wait();
+    }
+    co_return inserted;
   }
 
   folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
@@ -138,6 +142,7 @@ class ObservedRAM final : public RAMCacheComponent {
   std::atomic<size_t> publications{0};
   std::atomic<size_t> conditionalRemovals{0};
   std::atomic<LookupPause*> nextFindPause{nullptr};
+  std::atomic<LookupPause*> nextInsertPause{nullptr};
 };
 
 std::unique_ptr<ObservedRAM> makeRAM(const std::string& name) {
@@ -531,6 +536,49 @@ TEST_P(CacheLookupExceptionTest,
   EXPECT_EQ(valueIn(*ingress_), std::nullopt);
   auto later = ASSERT_OK(folly::coro::blockingWait(cache_->find("key")));
   EXPECT_FALSE(later);
+  const auto stats = cache_->getCompositionStats();
+  EXPECT_EQ(stats.promotionsStarted, 1);
+  EXPECT_EQ(stats.promotionsPublished, 0);
+  EXPECT_EQ(stats.promotionsFailed, 0);
+  EXPECT_EQ(stats.promotionsSuperseded, 1);
+}
+
+TEST_F(CacheLookupTest, RejectedLookupStillCountsCompletedIngressInsertion) {
+  const std::string value = "original";
+  put(*lower_, value);
+  folly::ManualExecutor executor;
+  LookupPause inserted;
+  ingress_->nextInsertPause = &inserted;
+  SCOPE_EXIT {
+    connector_->release();
+    inserted.release();
+  };
+  auto lookup =
+      folly::coro::co_withExecutor(&executor, cache_->find("key")).start();
+  executor.drain();
+  ASSERT_TRUE(connector_->waitUntilStarted());
+  connector_->release();
+  executor.drive();
+  ASSERT_TRUE(inserted.waitUntilStarted());
+  EXPECT_EQ(valueIn(*ingress_), value);
+
+  auto removal =
+      folly::coro::co_withExecutor(&executor, cache_->remove("key")).start();
+  executor.drain();
+  EXPECT_FALSE(removal.isReady());
+  inserted.release();
+  while (!lookup.isReady() || !removal.isReady()) {
+    executor.drive();
+  }
+  EXPECT_FALSE(ASSERT_OK(std::move(lookup).get()));
+  EXPECT_TRUE(ASSERT_OK(std::move(removal).get()));
+  EXPECT_EQ(valueIn(*ingress_), std::nullopt);
+  const auto stats = cache_->getCompositionStats();
+  EXPECT_EQ(stats.promotionsStarted, 1);
+  EXPECT_EQ(stats.promotionsPublished, 1);
+  EXPECT_EQ(stats.promotionBytes, value.size());
+  EXPECT_EQ(stats.promotionsFailed, 0);
+  EXPECT_EQ(stats.promotionsSuperseded, 0);
 }
 
 TEST_P(CacheLookupExceptionTest,

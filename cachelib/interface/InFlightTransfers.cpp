@@ -32,6 +32,10 @@
 namespace facebook::cachelib::interface {
 
 struct InFlightTransfers::State {
+  explicit State(std::shared_ptr<CompositionStatsCollector> statsValue)
+      : stats(std::move(statsValue)) {}
+
+  std::shared_ptr<CompositionStatsCollector> stats;
   folly::ConcurrentHashMapSIMD<
       std::string,
       std::weak_ptr<Entry>,
@@ -83,6 +87,17 @@ struct InFlightTransfers::Registration {
   bool superseded{false};
 
   bool isTransfer() const noexcept { return cancellation_.canBeCancelled(); }
+
+  void recordLookupWait() const noexcept {
+    if (!finished_.ready()) {
+      auto& stats = *entry->state_->stats;
+      if (isTransfer()) {
+        stats.lookupTransferWaits.inc();
+      } else {
+        stats.lookupMutationWaits.inc();
+      }
+    }
+  }
 };
 
 struct InFlightTransfers::GetCtx {
@@ -204,7 +219,9 @@ InFlightTransfers::LookupScan::tryAcquirePromotionToken() const {
   }
 }
 
-InFlightTransfers::InFlightTransfers() : state_(std::make_shared<State>()) {}
+InFlightTransfers::InFlightTransfers(
+    std::shared_ptr<CompositionStatsCollector> stats)
+    : state_(std::make_shared<State>(std::move(stats))) {}
 
 std::shared_ptr<InFlightTransfers::Entry> InFlightTransfers::getOrCreateEntry(
     std::shared_ptr<State> state, std::string key) {
@@ -279,6 +296,7 @@ InFlightTransfers::runLookup(LookupOwner owner,
       }
     }
     if (pending) {
+      pending->recordLookupWait();
       co_await pending->finished_;
       continue;
     }
@@ -336,10 +354,12 @@ InFlightTransfers::coalesceLookupImpl(Key key, Function& lookup) {
   }
   // Neither path inherits the awaiting caller's cancellation token.
   if (first) {
+    entry->state_->stats->lookupOwners.inc();
     return folly::coro::co_withCancellation(
         folly::CancellationToken{},
         runLookup(LookupOwner{std::move(context)}, std::move(lookup)));
   }
+  entry->state_->stats->lookupJoiners.inc();
   lookup = nullptr;
   return folly::coro::co_withCancellation(folly::CancellationToken{},
                                           waitForLookup(std::move(context)));
@@ -397,8 +417,10 @@ void InFlightTransfers::KeyOperationGuard::invalidateLookup() const noexcept {
   auto& entry = *node->entry;
   std::lock_guard lock{entry.mutex};
   ++entry.version;
-  if (auto lookup = entry.lookup.lock()) {
+  entry.state_->stats->removeInvalidations.inc();
+  if (auto lookup = entry.lookup.lock(); lookup && !lookup->removed) {
     lookup->removed = true;
+    entry.state_->stats->lookupInvalidations.inc();
   }
 }
 
@@ -477,16 +499,19 @@ folly::coro::Task<void> InFlightTransfers::waitForTransfer(Key key) {
   if (node && !node->cancellation_.canBeCancelled()) {
     node.reset();
   }
-  return waitForCompletion(std::move(node));
+  return waitForCompletion(std::move(node), true);
 }
 
 folly::coro::Task<void> InFlightTransfers::waitForOperation(Key key) {
-  return waitForCompletion(findRegistration(key));
+  return waitForCompletion(findRegistration(key), true);
 }
 
 folly::coro::Task<void> InFlightTransfers::waitForCompletion(
-    std::shared_ptr<Registration> node) {
+    std::shared_ptr<Registration> node, bool lookupWait) {
   if (node) {
+    if (lookupWait) {
+      node->recordLookupWait();
+    }
     co_await node->finished_;
   }
 }
@@ -505,6 +530,8 @@ InFlightTransfers::lockForOperationImpl(std::shared_ptr<State> state,
                                         TransferPolicy policy,
                                         MutationKind kind) {
   auto entry = getOrCreateEntry(std::move(state), std::move(key));
+  auto& stats = *entry->state_->stats;
+  stats.mutations.inc();
   auto node = std::make_shared<Registration>(entry);
   KeyOperationGuard guard{node};
   {
@@ -517,14 +544,21 @@ InFlightTransfers::lockForOperationImpl(std::shared_ptr<State> state,
     entry->current = node;
     ++entry->version;
     if (kind == MutationKind::Remove) {
-      if (auto lookup = entry->lookup.lock()) {
+      stats.removeInvalidations.inc();
+      if (auto lookup = entry->lookup.lock(); lookup && !lookup->removed) {
         lookup->removed = true;
+        stats.lookupInvalidations.inc();
       }
     }
   }
   if (const auto& previous = node->next_) {
     if (policy == TransferPolicy::CancelAndWait && previous->isTransfer()) {
-      previous->cancellation_.requestCancellation();
+      if (!previous->cancellation_.requestCancellation()) {
+        stats.mutationTransferCancellations.inc();
+      }
+    }
+    if (!previous->finished_.ready()) {
+      stats.mutationWaits.inc();
     }
     co_await previous->finished_;
     node->next_.reset();

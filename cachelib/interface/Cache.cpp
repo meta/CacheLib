@@ -16,6 +16,7 @@
 
 #include "cachelib/interface/Cache.h"
 
+#include <folly/ScopeGuard.h>
 #include <folly/coro/WithCancellation.h>
 #include <folly/logging/xlog.h>
 
@@ -59,10 +60,11 @@ Cache::Cache(std::vector<std::unique_ptr<CacheComponent>> components,
             "composed components must support exclusive retained transfers");
       }
     }
-    executor_.emplace();
+    executor_.emplace(1, compositionStats_);
     for (size_t i = 0; i + 1 < components_.size(); ++i) {
       forwarders_.push_back(std::make_unique<EvictionForwarder>(
-          inFlight_, *executor_, *components_[i + 1], *connector_));
+          inFlight_, *executor_, *components_[i + 1], *connector_,
+          compositionStats_));
     }
     for (size_t i = 0; i < forwarders_.size(); ++i) {
       components_[i]->setFrameworkEvictionAdmissionCallback(
@@ -81,8 +83,14 @@ folly::coro::Task<Result<AllocatedHandle>> Cache::allocate(
     Key key, uint32_t valueSize, uint32_t creationTime, uint32_t ttlSecs) {
   auto result = co_await components_.front()->allocate(key, valueSize,
                                                        creationTime, ttlSecs);
-  co_return std::move(result).then([](AllocatedDescriptor descriptor) {
-    return std::move(descriptor).release();
+  co_return std::move(result).then([this](AllocatedDescriptor descriptor) {
+    auto handle = std::move(descriptor).release();
+    if (isInIngress(handle)) {
+      compositionStats_->allocatedIngressHandles.inc();
+    } else {
+      compositionStats_->nonIngressHandles.inc();
+    }
+    return handle;
   });
 }
 
@@ -167,7 +175,7 @@ folly::coro::Task<Result<bool>> Cache::exists(Key key) {
     }
     co_return result->has_value();
   }
-  auto result = co_await find(key);
+  auto result = co_await findImpl(key);
   if (result.hasError()) {
     co_return folly::makeUnexpected(std::move(result).error());
   }
@@ -190,6 +198,19 @@ folly::coro::Task<Cache::FindResult> Cache::findIngress(Key key) {
 }
 
 folly::coro::Task<Cache::FindResult> Cache::find(Key key) {
+  compositionStats_->readLookupCalls.inc();
+  auto result = co_await findImpl(key);
+  if (result.hasValue() && result->has_value()) {
+    if (isInIngress(result->value())) {
+      compositionStats_->readIngressHandles.inc();
+    } else {
+      compositionStats_->nonIngressHandles.inc();
+    }
+  }
+  co_return result;
+}
+
+folly::coro::Task<Cache::FindResult> Cache::findImpl(Key key) {
   auto fast = co_await findIngress(key);
   if (components_.size() == 1 || fast.hasError() || fast->has_value()) {
     co_return std::move(fast);
@@ -257,16 +278,34 @@ folly::coro::Task<InFlightTransfers::LookupOutcome> Cache::promote(
     ReadHandle source,
     const InFlightTransfers::TransferToken& token) {
   using Outcome = InFlightTransfers::LookupOutcome;
+  compositionStats_->promotionsStarted.inc();
+  bool published = false;
+  bool superseded = false;
+  bool publicationStarted = false;
+  SCOPE_EXIT {
+    if (!published) {
+      if (superseded || (!publicationStarted && !token.tryStartPublication())) {
+        compositionStats_->promotionsSuperseded.inc();
+      } else {
+        compositionStats_->promotionsFailed.inc();
+      }
+    }
+  };
   auto cloned = source.clone();
   if (cloned.hasError()) {
     co_return Outcome{folly::makeUnexpected(std::move(cloned).error())};
   }
   if (!token.tryStartPublication()) {
+    superseded = true;
     co_return Outcome::retry();
   }
   auto prepared = co_await executor_->preparePromotion(
       std::move(cloned).value(), *components_.front(), *connector_);
+  if (prepared.hasValue()) {
+    compositionStats_->promotionsPrepared.inc();
+  }
   if (!token.tryStartPublication()) {
+    superseded = true;
     co_return Outcome::retry();
   }
   if (prepared.hasError()) {
@@ -275,11 +314,16 @@ folly::coro::Task<InFlightTransfers::LookupOutcome> Cache::promote(
   if (util::isExpired(source->getExpiryTime())) {
     co_return Outcome{std::nullopt};
   }
+  publicationStarted = true;
   auto inserted = co_await components_.front()->insert(
       std::move(prepared).value().release());
   if (inserted.hasError()) {
     co_return Outcome{folly::makeUnexpected(std::move(inserted).error())};
   }
+  // Count the ingress insertion even if a later mutation rejects the lookup.
+  published = true;
+  compositionStats_->promotionsPublished.inc();
+  compositionStats_->promotionBytes.add(source->getMemorySize());
   if (!*inserted || !inserted->value().isHandleBacked()) {
     co_return Outcome{makeError(Error::Code::UNIMPLEMENTED,
                                 "ingress insertion must retain a handle")};
@@ -290,6 +334,7 @@ folly::coro::Task<InFlightTransfers::LookupOutcome> Cache::promote(
   if (removed.hasValue() && removed->hasValue() && removed->value()) {
     co_return Outcome{std::optional<ReadHandle>{std::move(destination)}};
   }
+  compositionStats_->promotionRollbacks.inc();
   std::optional<Error> removalError;
   if (removed.hasException()) {
     const auto* exception = removed.tryGetExceptionObject();
@@ -318,11 +363,12 @@ folly::coro::Task<InFlightTransfers::LookupOutcome> Cache::promote(
 
 folly::coro::Task<Result<std::optional<WriteHandle>>> Cache::findToWrite(
     Key key) {
+  compositionStats_->writeLookupCalls.inc();
   for (;;) {
     std::optional<ReadHandle> pinned;
     InFlightTransfers::KeyOperationGuard guard;
     if (components_.size() > 1) {
-      auto found = co_await find(key);
+      auto found = co_await findImpl(key);
       if (found.hasError()) {
         co_return folly::makeUnexpected(std::move(found).error());
       }
@@ -344,7 +390,13 @@ folly::coro::Task<Result<std::optional<WriteHandle>>> Cache::findToWrite(
       co_return folly::makeUnexpected(std::move(result).error());
     }
     if (result->has_value()) {
-      co_return std::move(result).value().value().release();
+      auto handle = std::move(result).value().value().release();
+      if (isInIngress(handle)) {
+        compositionStats_->writeIngressHandles.inc();
+      } else {
+        compositionStats_->nonIngressHandles.inc();
+      }
+      co_return std::move(handle);
     }
     if (components_.size() == 1) {
       co_return std::nullopt;
@@ -401,6 +453,12 @@ folly::coro::Task<Result<bool>> Cache::remove(ReadHandle&& handle) {
     }
   }
   co_return true;
+}
+
+void Cache::drainTransfers() {
+  if (executor_) {
+    executor_->drain();
+  }
 }
 
 UnitResult Cache::shutdown() {

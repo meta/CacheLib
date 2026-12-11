@@ -109,13 +109,15 @@ class EvictionForwarderTest : public ::testing::Test {
     return std::string(static_cast<const char*>(found->data()), found->size());
   }
 
-  InFlightTransfers transfers_;
+  std::shared_ptr<CompositionStatsCollector> stats_{
+      std::make_shared<CompositionStatsCollector>()};
+  InFlightTransfers transfers_{stats_};
   MemcpyConnector connector_;
   std::unique_ptr<RAMCacheComponent> destination_{
       makeRAMCache("EvictionForwarderDestination", {})};
-  TransferExecutor executor_;
-  EvictionForwarder forwarder_{transfers_, executor_, *destination_,
-                               connector_};
+  TransferExecutor executor_{1, stats_};
+  EvictionForwarder forwarder_{transfers_, executor_, *destination_, connector_,
+                               stats_};
   std::unique_ptr<RAMCacheComponent> source_{
       makeRAMCache("EvictionForwarderSource", forwarder_.callback())};
 };
@@ -126,6 +128,7 @@ CO_TEST_F(EvictionForwarderTest, ForwardsEvictedItem) {
 
   EXPECT_EQ(destinationValue(0), valueOf(0));
   EXPECT_EQ(destinationValue(1), valueOf(1));
+  EXPECT_EQ(stats_->evictionsDiscarded.get(), 0);
 }
 
 CO_TEST_F(EvictionForwarderTest, DropsEvictionWhileKeyIsMutating) {
@@ -166,6 +169,31 @@ CO_TEST_F(EvictionForwarderTest, FailedMarkDoesNotRetainToken) {
   EXPECT_FALSE(completion);
   EXPECT_EQ(markCalls, 1);
   EXPECT_TRUE(transfers_.tryAcquireTransferToken(key).has_value());
+  EXPECT_EQ(destinationValue(0), std::nullopt);
+}
+
+CO_TEST_F(EvictionForwarderTest, CountsDiscardedCompletionExactlyOnce) {
+  const auto key = keyOf(0);
+  auto allocated =
+      CO_ASSERT_OK(co_await source_->allocate(key, kValueSize, 100, 0));
+  auto handle = std::move(allocated).release();
+  auto completion = forwarder_.callback()(*handle, [] { return true; });
+  CO_ASSERT_TRUE(completion);
+  EXPECT_EQ(stats_->evictionsAdmitted.get(), 1);
+  EXPECT_EQ(stats_->evictionsDiscarded.get(), 0);
+  EXPECT_FALSE(transfers_.tryAcquireTransferToken(key).has_value());
+
+  auto moved = std::move(completion);
+  completion = nullptr;
+  EXPECT_EQ(stats_->evictionsDiscarded.get(), 0);
+  moved = nullptr;
+  executor_.drain();
+  EXPECT_TRUE(transfers_.tryAcquireTransferToken(key).has_value());
+  EXPECT_EQ(stats_->evictionsDiscarded.get(), 1);
+  EXPECT_EQ(stats_->evictionsSubmitted.get(), 0);
+  EXPECT_EQ(stats_->evictionsPublished.get(), 0);
+  EXPECT_EQ(stats_->evictionsCancelled.get(), 0);
+  EXPECT_EQ(stats_->evictionsFailed.get(), 0);
   EXPECT_EQ(destinationValue(0), std::nullopt);
 }
 

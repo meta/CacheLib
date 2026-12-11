@@ -45,7 +45,9 @@ class EvictionForwarder {
   EvictionForwarder(InFlightTransfers& transfers,
                     TransferExecutor& executor,
                     CacheComponent& destination,
-                    Connector& connector) noexcept;
+                    Connector& connector,
+                    std::shared_ptr<CompositionStatsCollector> stats =
+                        std::make_shared<CompositionStatsCollector>()) noexcept;
 
   // Not movable: callback() captures this.
   EvictionForwarder(const EvictionForwarder&) = delete;
@@ -61,6 +63,7 @@ class EvictionForwarder {
   EvictionCompletion prepare(const CacheItem& item,
                              const std::function<bool()>& mark) noexcept;
 
+  std::shared_ptr<CompositionStatsCollector> stats_;
   InFlightTransfers& transfers_;
   TransferExecutor& executor_;
   CacheComponent& destination_;

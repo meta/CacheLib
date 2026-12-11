@@ -153,18 +153,55 @@ class ThrowingConnector final : public Connector {
   }
 };
 
+class CascadingConnector final : public Connector {
+ public:
+  CascadingConnector(TransferExecutor& executor,
+                     InFlightTransfers& transfers,
+                     CacheComponent& destination,
+                     TransferPause& childPause)
+      : executor_(executor),
+        transfers_(transfers),
+        destination_(destination),
+        childPause_(childPause) {}
+
+  folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+      ReadDescriptor source, AllocatedDescriptor destination) override {
+    if (source.key().str() == "parent") {
+      auto child = transfers_.tryAcquireTransferToken("child");
+      EXPECT_TRUE(child.has_value());
+      if (child) {
+        EXPECT_OK(executor_.submit(makeDetachedItem("child", "child-value"),
+                                   destination_, *this, std::move(*child)));
+      }
+    } else if (source.key().str() == "child") {
+      co_await childPause_.wait();
+    }
+    co_return co_await connector_.transfer(std::move(source),
+                                           std::move(destination));
+  }
+
+ private:
+  TransferExecutor& executor_;
+  InFlightTransfers& transfers_;
+  CacheComponent& destination_;
+  TransferPause& childPause_;
+  MemcpyConnector connector_;
+};
+
 // Keep real RAM allocations and cleanup, pausing only the selected operation.
 class PausingCacheComponent final : public CacheComponent {
  public:
   PausingCacheComponent(CacheComponent& component,
                         TransferPause* allocationPause,
                         TransferPause* insertionPause,
-                        bool failAllocation = false)
+                        bool failAllocation = false,
+                        bool failInsertion = false)
       : CacheComponent({}),
         component_(component),
         allocationPause_(allocationPause),
         insertionPause_(insertionPause),
-        failAllocation_(failAllocation) {}
+        failAllocation_(failAllocation),
+        failInsertion_(failInsertion) {}
 
   folly::coro::Task<Result<AllocatedDescriptor>> allocate(
       Key key,
@@ -186,6 +223,9 @@ class PausingCacheComponent final : public CacheComponent {
       AllocatedHandle&& handle) override {
     if (insertionPause_) {
       co_await insertionPause_->wait();
+    }
+    if (failInsertion_) {
+      co_return makeError(Error::Code::INSERT_FAILED, "insertion failed");
     }
     co_return co_await component_.insertOrReplace(std::move(handle));
   }
@@ -228,6 +268,7 @@ class PausingCacheComponent final : public CacheComponent {
   TransferPause* allocationPause_;
   TransferPause* insertionPause_;
   bool failAllocation_;
+  bool failInsertion_;
 };
 
 ReadHandle insertSource(CacheComponent& source) {
@@ -493,6 +534,108 @@ TEST_F(TransferExecutorTest, TransfersItem) {
   EXPECT_EQ(valueOf(*found), "value");
   EXPECT_EQ(found->creationTime(), 100);
   EXPECT_EQ(found->expiryTime(), 0);
+}
+
+TEST_F(TransferExecutorTest, LateCancellationDoesNotHideInsertionFailure) {
+  auto stats = std::make_shared<CompositionStatsCollector>();
+  TransferPause pause;
+  PausingCacheComponent destination(*destination_, nullptr, &pause, false,
+                                    true);
+  TransferExecutor executor(1, stats);
+  SCOPE_EXIT { pause.release(); };
+  EXPECT_OK(executor.submit(makeDetachedItem("key", "value"), destination,
+                            connector_, acquire("key")));
+  ASSERT_TRUE(pause.waitUntilStarted());
+  inFlight_.cancel("key");
+  pause.release();
+  executor.drain();
+
+  EXPECT_EQ(stats->evictionsFailed.get(), 1);
+  EXPECT_EQ(stats->evictionsCancelled.get(), 0);
+  EXPECT_EQ(stats->evictionsPublished.get(), 0);
+  EXPECT_FALSE(ASSERT_OK(folly::coro::blockingWait(destination_->find("key"))));
+}
+
+TEST_F(TransferExecutorTest, DrainWaitsForCascadesAndKeepsAdmissionOpen) {
+  auto stats = std::make_shared<CompositionStatsCollector>();
+  TransferExecutor executor(1, stats);
+  TransferPause childPause;
+  CascadingConnector connector(executor, inFlight_, *destination_, childPause);
+  SCOPE_EXIT {
+    childPause.release();
+    executor.drain();
+  };
+
+  EXPECT_OK(executor.submit(makeDetachedItem("parent", "parent-value"),
+                            *destination_, connector, acquire("parent")));
+  ASSERT_TRUE(childPause.waitUntilStarted());
+  auto drained = std::async(std::launch::async, [&] { executor.drain(); });
+  SCOPE_EXIT { childPause.release(); };
+  EXPECT_EQ(drained.wait_for(std::chrono::milliseconds(20)),
+            std::future_status::timeout);
+  childPause.release();
+  drained.get();
+
+  EXPECT_EQ(stats->evictionsSubmitted.get(), 2);
+  EXPECT_EQ(stats->evictionsPublished.get(), 2);
+  EXPECT_EQ(stats->evictionsFailed.get(), 0);
+  EXPECT_TRUE(inFlight_.tryAcquireTransferToken("parent").has_value());
+  EXPECT_TRUE(inFlight_.tryAcquireTransferToken("child").has_value());
+  auto child =
+      ASSERT_OK(folly::coro::blockingWait(destination_->find("child")));
+  ASSERT_TRUE(child);
+  EXPECT_EQ(valueOf(*child), "child-value");
+
+  EXPECT_OK(executor.submit(makeDetachedItem("next", "next-value"),
+                            *destination_, connector_, acquire("next")));
+  executor.drain();
+  EXPECT_EQ(stats->evictionsSubmitted.get(), 3);
+  EXPECT_EQ(stats->evictionsPublished.get(), 3);
+  EXPECT_TRUE(inFlight_.tryAcquireTransferToken("next").has_value());
+  auto next = ASSERT_OK(folly::coro::blockingWait(destination_->find("next")));
+  ASSERT_TRUE(next);
+  EXPECT_EQ(valueOf(*next), "next-value");
+}
+
+TEST_F(TransferExecutorTest, DrainWaitsForPromotionPreparation) {
+  auto source = factory_.create();
+  ASSERT_NE(source, nullptr);
+  SCOPE_EXIT { EXPECT_OK(source->shutdown()); };
+  auto original = insertSource(*source);
+  TransferPause pause;
+  PausingConnector connector(&pause);
+  folly::ManualExecutor waiterExecutor;
+  TransferExecutor executor;
+  SCOPE_EXIT {
+    pause.release();
+    executor.drain();
+  };
+  auto result = folly::coro::co_withExecutor(
+                    &waiterExecutor,
+                    executor.preparePromotion(ASSERT_OK(original.clone()),
+                                              *destination_, connector))
+                    .start();
+  waiterExecutor.drain();
+  ASSERT_TRUE(pause.waitUntilStarted());
+  auto drained = std::async(std::launch::async, [&] { executor.drain(); });
+  SCOPE_EXIT { pause.release(); };
+  EXPECT_EQ(drained.wait_for(std::chrono::milliseconds(20)),
+            std::future_status::timeout);
+
+  pause.release();
+  while (!result.isReady()) {
+    waiterExecutor.drive();
+  }
+  auto prepared = ASSERT_OK(std::move(result).get());
+  drained.get();
+  EXPECT_EQ(std::string(static_cast<const char*>(prepared.mutableData()),
+                        prepared.capacity()),
+            "value");
+  EXPECT_FALSE(ASSERT_OK(folly::coro::blockingWait(destination_->find("key")))
+                   .has_value());
+  auto found = ASSERT_OK(folly::coro::blockingWait(source->find("key")));
+  ASSERT_TRUE(found);
+  EXPECT_EQ(found->data(), original->getMemory());
 }
 
 TEST_F(TransferExecutorTest, UsesConfiguredThreadCount) {

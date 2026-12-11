@@ -28,6 +28,7 @@
 #include <utility>
 
 #include "cachelib/interface/CacheItem.h"
+#include "cachelib/interface/CompositionStats.h"
 #include "cachelib/interface/Handle.h"
 #include "cachelib/interface/Result.h"
 
@@ -161,7 +162,8 @@ class InFlightTransfers {
   using ValidatedLookupFunction =
       folly::Function<folly::coro::Task<LookupOutcome>(const LookupScan&)>;
 
-  InFlightTransfers();
+  explicit InFlightTransfers(std::shared_ptr<CompositionStatsCollector> stats =
+                                 std::make_shared<CompositionStatsCollector>());
   ~InFlightTransfers() = default;
   InFlightTransfers(const InFlightTransfers&) = delete;
   InFlightTransfers& operator=(const InFlightTransfers&) = delete;
@@ -260,7 +262,7 @@ class InFlightTransfers {
                                                  std::string key);
   std::shared_ptr<Registration> findRegistration(Key key) const;
   static folly::coro::Task<void> waitForCompletion(
-      std::shared_ptr<Registration> node);
+      std::shared_ptr<Registration> node, bool lookupWait = false);
   static folly::coro::Task<KeyOperationGuard> lockForOperationImpl(
       std::shared_ptr<State> state,
       std::string key,
