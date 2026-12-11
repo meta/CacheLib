@@ -18,7 +18,9 @@
 
 #include <algorithm>
 #include <random>
+#include <string>
 #include <unordered_set>
+#include <vector>
 
 #include "cachelib/cachebench/util/Config.h"
 #include "cachelib/cachebench/workload/WorkloadDistribution.h"
@@ -49,6 +51,57 @@ TEST(WorkloadGeneratorTest,
   ASSERT_GT(keys.size(), 1);
   EXPECT_TRUE(std::is_sorted(keys.begin(), keys.end()));
   EXPECT_EQ(keys.end(), std::adjacent_find(keys.begin(), keys.end()));
+}
+
+namespace {
+StressorConfig makeSeedTestConfig() {
+  StressorConfig config;
+  config.numKeys = 10000;
+  config.numOps = 1000;
+  config.numThreads = 4;
+  config.poolDistributions.emplace_back();
+  auto& workloadConfig = config.poolDistributions.back();
+  workloadConfig.getRatio = 1.0;
+  workloadConfig.keySizeRange = std::vector<double>{8, 16, 32};
+  workloadConfig.keySizeRangeProbability = std::vector<double>{0.5, 0.5};
+  workloadConfig.valSizeRange = std::vector<double>{10, 100, 1000};
+  workloadConfig.valSizeRangeProbability = std::vector<double>{0.5, 0.5};
+  config.opPoolDistribution = std::vector<double>{1.0};
+  config.keyPoolDistribution = std::vector<double>{1.0};
+  return config;
+}
+
+std::vector<std::string> sampleKeys(WorkloadGenerator& keygen) {
+  constexpr size_t kSamples = 1000;
+  std::mt19937_64 gen{1};
+  std::vector<std::string> sampled;
+  sampled.reserve(kSamples);
+  for (size_t i = 0; i < kSamples; ++i) {
+    sampled.emplace_back(keygen.getReq(0, gen).key);
+  }
+  return sampled;
+}
+} // namespace
+
+TEST(WorkloadGeneratorTest, SameSeedGeneratesIdenticalWorkload) {
+  const auto config = makeSeedTestConfig();
+  WorkloadGenerator first{config, 42};
+  WorkloadGenerator second{config, 42};
+
+  ASSERT_GT(first.getAllKeys().size(), 1);
+  EXPECT_EQ(first.getAllKeys(), second.getAllKeys());
+  EXPECT_EQ(first.getAllSizes(), second.getAllSizes());
+  ASSERT_EQ(first.getAllKeys().size(), first.getAllSizes().size());
+  EXPECT_EQ(sampleKeys(first), sampleKeys(second));
+}
+
+TEST(WorkloadGeneratorTest, DifferentSeedsGenerateDifferentWorkloads) {
+  const auto config = makeSeedTestConfig();
+  WorkloadGenerator first{config, 1};
+  WorkloadGenerator second{config, 2};
+
+  EXPECT_NE(first.getAllKeys(), second.getAllKeys());
+  EXPECT_NE(sampleKeys(first), sampleKeys(second));
 }
 
 TEST(WorkloadGeneratorTest, SimplePiecewiseValueSizes) {

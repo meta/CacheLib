@@ -38,6 +38,9 @@ namespace cachebench {
 class WorkloadGenerator : public GeneratorBase {
  public:
   explicit WorkloadGenerator(const StressorConfig& config);
+  // A fixed seed makes keys, value sizes, and the access trace reproducible
+  // across processes. Without one, generation is randomly seeded.
+  WorkloadGenerator(const StressorConfig& config, std::optional<uint64_t> seed);
   virtual ~WorkloadGenerator() {}
 
   const Request& getReq(
@@ -46,6 +49,8 @@ class WorkloadGenerator : public GeneratorBase {
       std::optional<uint64_t> lastRequestId = std::nullopt) override;
 
   const std::vector<std::string>& getAllKeys() const override { return keys_; }
+  // Parallel to getAllKeys(): the value size(s) generated for each key.
+  const std::vector<std::vector<size_t>>& getAllSizes() const { return sizes_; }
 
  private:
   void generateFirstKeyIndexForPool();
@@ -54,8 +59,10 @@ class WorkloadGenerator : public GeneratorBase {
   void generateKeyDistributions();
   // if there is only one workloadDistribution, use it for everything.
   size_t workloadIdx(size_t i) { return workloadDist_.size() > 1 ? i : 0; }
+  uint64_t generationSeed(uint64_t salt) const;
 
   const StressorConfig config_;
+  const std::optional<uint64_t> seed_;
   std::vector<std::string> keys_;
   std::vector<std::vector<size_t>> sizes_;
   std::vector<Request> reqs_;

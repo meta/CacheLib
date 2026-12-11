@@ -28,7 +28,11 @@ namespace cachelib {
 namespace cachebench {
 
 WorkloadGenerator::WorkloadGenerator(const StressorConfig& config)
-    : config_{config} {
+    : WorkloadGenerator(config, std::nullopt) {}
+
+WorkloadGenerator::WorkloadGenerator(const StressorConfig& config,
+                                     std::optional<uint64_t> seed)
+    : config_{config}, seed_{seed} {
   for (const auto& c : config.poolDistributions) {
     if (c.keySizeRange.size() != c.keySizeRangeProbability.size() + 1) {
       throw std::invalid_argument(
@@ -46,6 +50,17 @@ WorkloadGenerator::WorkloadGenerator(const StressorConfig& config)
 
   generateReqs();
   generateKeyDistributions();
+}
+
+uint64_t WorkloadGenerator::generationSeed(uint64_t salt) const {
+  if (!seed_) {
+    return folly::Random::rand64();
+  }
+  // splitmix64 finalizer: distinct, well-mixed streams per generation phase.
+  uint64_t z = *seed_ + 0x9e3779b97f4a7c15ULL * (salt + 1);
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+  return z ^ (z >> 31);
 }
 
 const Request& WorkloadGenerator::getReq(uint8_t poolId,
@@ -66,7 +81,7 @@ void WorkloadGenerator::generateKeys() {
   auto fn = [pid, this](size_t start, size_t end) {
     // All keys are printable lower case english alphabet.
     std::uniform_int_distribution<char> charDis('a', 'z');
-    std::mt19937_64 gen(folly::Random::rand64());
+    std::mt19937_64 gen(generationSeed((uint64_t{1} << 40) + start));
     for (uint64_t i = start; i < end; i++) {
       size_t keySize =
           util::narrow_cast<size_t>(workloadDist_[pid].sampleKeySizeDist(gen));
@@ -121,7 +136,7 @@ void WorkloadGenerator::generateReqs() {
   const size_t totalKeys = firstKeyIndexForPool_.back();
   reqs_.reserve(totalKeys);
   sizes_.reserve(totalKeys);
-  std::mt19937_64 gen(folly::Random::rand64());
+  std::mt19937_64 gen(generationSeed(uint64_t{2} << 40));
   for (size_t i = 0; i < config_.keyPoolDistribution.size(); i++) {
     size_t idx = workloadIdx(i);
     for (size_t j = firstKeyIndexForPool_[i]; j < firstKeyIndexForPool_[i + 1];
@@ -184,7 +199,8 @@ void WorkloadGenerator::generateKeyDistributions() {
 
     duration += detail::executeParallel(
         [&, this](size_t start, size_t end) {
-          std::mt19937_64 gen(folly::Random::rand64());
+          std::mt19937_64 gen(
+              generationSeed((uint64_t{3} << 40) + (i << 32) + start));
           auto popDist = workloadDist_[idx].getPopDist(left, right);
           for (uint64_t j = start; j < end; j++) {
             keyIndicesForPool_[i][j] =
