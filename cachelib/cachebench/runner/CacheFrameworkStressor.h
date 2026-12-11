@@ -57,7 +57,8 @@ class CacheFrameworkStressor : public CacheStressorBase {
 
   const CacheConfig& validate(const CacheConfig& config) const;
 
-  folly::coro::Task<void> stressCoroutine(WorkerStats& stats);
+  folly::coro::Task<void> stressCoroutine(WorkerStats& stats,
+                                          OpLatencyRecorder* latency);
 
   folly::coro::Task<OpResultType> executeOperation(WorkerStats& stats,
                                                    const Request& req);

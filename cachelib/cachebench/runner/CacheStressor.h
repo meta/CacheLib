@@ -155,9 +155,10 @@ class CacheStressor : public CacheStressorBase {
       for (uint64_t i = 0; i < config_.numThreads; ++i) {
         workers.push_back(
             std::thread([this, throughputStats = &throughputStats_.at(i),
+                         latency = latencyRecorder(i),
                          threadName = fmt::format("cb_stressor_{}", i)]() {
               folly::setThreadName(threadName);
-              stressByDiscreteDistribution(*throughputStats);
+              stressByDiscreteDistribution(*throughputStats, latency);
             }));
       }
       for (auto& worker : workers) {
@@ -240,7 +241,9 @@ class CacheStressor : public CacheStressorBase {
   // Throughput and Hit/Miss rates are tracked here as well
   //
   // @param stats       Throughput stats
-  void stressByDiscreteDistribution(ThroughputStats& stats) {
+  // @param latency     Samples operation latency; may be null
+  void stressByDiscreteDistribution(ThroughputStats& stats,
+                                    OpLatencyRecorder* latency) {
     std::mt19937_64 gen(folly::Random::rand64());
     std::discrete_distribution<> opPoolDist(config_.opPoolDistribution.begin(),
                                             config_.opPoolDistribution.end());
@@ -295,6 +298,9 @@ class CacheStressor : public CacheStressorBase {
           key = oneHitKey;
         }
 
+        const bool sampled = latency != nullptr && latency->shouldSample();
+        const auto opStart = sampled ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{};
         OpResultType result(OpResultType::kNop);
         switch (op) {
         case OpType::kLoneSet:
@@ -417,6 +423,9 @@ class CacheStressor : public CacheStressorBase {
         default:
           throw std::runtime_error(
               fmt::format("invalid operation generated: {}", (int)op));
+        }
+        if (sampled) {
+          latency->record(op, std::chrono::steady_clock::now() - opStart);
         }
 
         lastRequestId = req.requestId;

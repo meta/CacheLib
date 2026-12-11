@@ -332,6 +332,10 @@ struct StressorConfig : public JSONConfig {
   uint64_t opRatePerSec{0};
   uint64_t opRateBurstSize{0};
 
+  // Time one in every opLatencySampleRate GET, SET and DEL operations per
+  // worker, end to end, and report latency percentiles. 0 disables sampling.
+  uint64_t opLatencySampleRate{0};
+
   // Distribution of operations across the pools in cache
   // This cannot exceed the number of pools in cache
   std::vector<double> opPoolDistribution{1.0};

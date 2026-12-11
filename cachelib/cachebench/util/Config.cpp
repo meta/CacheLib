@@ -62,6 +62,7 @@ StressorConfig::StressorConfig(const folly::dynamic& configJson) {
   JSONSetVal(configJson, populateItem);
   JSONSetVal(configJson, cacheFrameworkVerifyPayload);
   JSONSetVal(configJson, cacheFrameworkValidation);
+  JSONSetVal(configJson, opLatencySampleRate);
 
   JSONSetVal(configJson, checkConsistency);
   JSONSetVal(configJson, touchValue);
@@ -162,7 +163,7 @@ StressorConfig::StressorConfig(const folly::dynamic& configJson) {
   // If you added new fields to the configuration, update the JSONSetVal
   // to make them available for the json configs and increment the size
   // below
-  checkCorrectSize<StressorConfig, 656>();
+  checkCorrectSize<StressorConfig, 664>();
 }
 
 bool StressorConfig::usesDramIterator() const {

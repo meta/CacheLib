@@ -16,6 +16,8 @@
 
 #include "cachelib/cachebench/runner/CacheStressorBase.h"
 
+#include <memory>
+
 namespace facebook::cachelib::cachebench {
 
 CacheStressorBase::CacheStressorBase(StressorConfig config,
@@ -24,7 +26,15 @@ CacheStressorBase::CacheStressorBase(StressorConfig config,
       throughputStats_(config_.numThreads),
       wg_(std::move(generator)),
       hardcodedString_(genHardcodedString()),
-      endTime_(std::chrono::system_clock::time_point::max()) {}
+      endTime_(std::chrono::system_clock::time_point::max()) {
+  if (config_.opLatencySampleRate > 0) {
+    latencyRecorders_.reserve(config_.numThreads);
+    for (uint64_t i = 0; i < config_.numThreads; ++i) {
+      latencyRecorders_.push_back(
+          std::make_unique<OpLatencyRecorder>(config_.opLatencySampleRate));
+    }
+  }
+}
 
 CacheStressorBase::~CacheStressorBase() { finish(); }
 
@@ -57,6 +67,17 @@ void CacheStressorBase::renderWorkloadGeneratorStats(uint64_t elapsedTimeNs,
 void CacheStressorBase::renderWorkloadGeneratorStats(
     uint64_t elapsedTimeNs, folly::UserCounters& counters) const {
   wg_->renderStats(elapsedTimeNs, counters);
+}
+
+std::optional<OpLatencySnapshot> CacheStressorBase::getOpLatency() const {
+  if (latencyRecorders_.empty()) {
+    return std::nullopt;
+  }
+  OpLatencySnapshot snapshot{.sampleRate = config_.opLatencySampleRate};
+  for (const auto& recorder : latencyRecorders_) {
+    recorder->addTo(snapshot);
+  }
+  return snapshot;
 }
 
 uint64_t CacheStressorBase::getTestDurationNs() const {

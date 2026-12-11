@@ -23,6 +23,7 @@
 #include <folly/lang/Align.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <functional>
 #include <random>
@@ -137,8 +138,9 @@ void CacheFrameworkStressor::start() {
       }
       for (uint64_t i = 0; i < config_.numThreads; ++i) {
         results.push_back(
-            folly::coro::co_withExecutor(workers[i].get(),
-                                         stressCoroutine(state_->workers_[i]))
+            folly::coro::co_withExecutor(
+                workers[i].get(),
+                stressCoroutine(state_->workers_[i], latencyRecorder(i)))
                 .start());
       }
       for (auto& result : results) {
@@ -259,7 +261,7 @@ const CacheConfig& CacheFrameworkStressor::validate(
 }
 
 folly::coro::Task<void> CacheFrameworkStressor::stressCoroutine(
-    WorkerStats& stats) {
+    WorkerStats& stats, OpLatencyRecorder* latency) {
   try {
     std::mt19937_64 gen(folly::Random::rand64());
     std::discrete_distribution<> opPoolDist(config_.opPoolDistribution.begin(),
@@ -275,8 +277,15 @@ folly::coro::Task<void> CacheFrameworkStressor::stressCoroutine(
         // Keep the request ID across suspension; the generator owns the
         // request.
         auto requestId = req.requestId;
+        const auto op = req.getOp();
+        const bool sampled = latency != nullptr && latency->shouldSample();
+        const auto opStart = sampled ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{};
 
         auto result = co_await executeOperation(stats, req);
+        if (sampled) {
+          latency->record(op, std::chrono::steady_clock::now() - opStart);
+        }
 
         lastRequestId = requestId;
         if (requestId) {

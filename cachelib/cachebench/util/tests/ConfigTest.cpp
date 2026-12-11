@@ -153,6 +153,13 @@ TEST(StressorConfigTest, EnablesFrameworkPayloadVerification) {
                std::invalid_argument);
 }
 
+TEST(StressorConfigTest, ParsesOpLatencySampleRate) {
+  EXPECT_EQ(0, StressorConfig{folly::dynamic::object()}.opLatencySampleRate);
+  EXPECT_EQ(64,
+            StressorConfig{folly::dynamic::object("opLatencySampleRate", 64)}
+                .opLatencySampleRate);
+}
+
 TEST(StressorConfigTest, ParsesFrameworkValidationModes) {
   const StressorConfig defaults{folly::dynamic::object()};
   EXPECT_TRUE(defaults.cacheFrameworkValidation.empty());

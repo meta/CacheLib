@@ -109,6 +109,9 @@ bool Runner::run(folly::UserCounters& counters) {
     opsStats.render(durationNs, counters);
 
     stressor_->renderWorkloadGeneratorStats(durationNs, counters);
+    if (const auto latency = stressor_->getOpLatency()) {
+      latency->render(counters);
+    }
 
     if (auto* statsPtr = cacheStats->asPtr<const Stats>()) {
       counters["nvm_disable"] = statsPtr->isNvmCacheDisabled ? 100 : 0;
@@ -133,6 +136,9 @@ bool Runner::render(std::ostream& os) {
   opsStats_.render(durationNs_, os);
 
   stressor_->renderWorkloadGeneratorStats(durationNs_, os);
+  if (const auto latency = stressor_->getOpLatency()) {
+    latency->render(os, "\n== Sampled Op Latency ==");
+  }
   os << std::endl;
 
   return cacheStats_->renderIsTestPassed(os);

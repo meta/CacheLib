@@ -20,9 +20,11 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include "cachelib/cachebench/cache/StatsBase.h"
 #include "cachelib/cachebench/util/Config.h"
+#include "cachelib/cachebench/util/OpLatency.h"
 
 namespace facebook {
 namespace cachelib {
@@ -78,6 +80,12 @@ class Stressor {
 
   // aggregate the throughput related stats at any given point in time.
   virtual ThroughputStats aggregateThroughputStats() const = 0;
+
+  // Sampled end-to-end operation latency so far; empty when the stressor does
+  // not sample latency.
+  virtual std::optional<OpLatencySnapshot> getOpLatency() const {
+    return std::nullopt;
+  }
 
   // ouputs workload generator specific stats to either an output stream or to
   // an output counter map

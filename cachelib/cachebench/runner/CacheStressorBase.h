@@ -48,6 +48,8 @@ class CacheStressorBase : public Stressor {
 
   uint64_t getTestDurationNs() const override;
 
+  std::optional<OpLatencySnapshot> getOpLatency() const override;
+
  protected:
   const StressorConfig config_; // config for the stress run
 
@@ -77,8 +79,16 @@ class CacheStressorBase : public Stressor {
   void setStartTime();
   void setEndTime();
 
+  // The worker's latency recorder, or null when sampling is disabled.
+  OpLatencyRecorder* latencyRecorder(size_t worker) const noexcept {
+    return latencyRecorders_.empty() ? nullptr
+                                     : latencyRecorders_.at(worker).get();
+  }
+
  private:
   static std::string genHardcodedString();
+
+  std::vector<std::unique_ptr<OpLatencyRecorder>> latencyRecorders_;
 };
 
 } // namespace facebook::cachelib::cachebench

@@ -21,6 +21,8 @@
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/logging/xlog.h>
 
+#include <chrono>
+
 #include "cachelib/cachebench/cache/CacheStats.h"
 #include "cachelib/cachebench/cache/components/Components.h"
 #include "cachelib/cachebench/util/Exceptions.h"
@@ -51,8 +53,8 @@ void CacheComponentStressor::start() {
             "cache_component_stressor_"));
 
     for (uint64_t i = 0; i < config_.numThreads; ++i) {
-      folly::coro::co_withExecutor(&workers,
-                                   stressCoroutine(throughputStats_.at(i)))
+      folly::coro::co_withExecutor(
+          &workers, stressCoroutine(throughputStats_.at(i), latencyRecorder(i)))
           .start();
     }
     workers.join();
@@ -91,7 +93,7 @@ const CacheConfig& CacheComponentStressor::validate(
 }
 
 folly::coro::Task<void> CacheComponentStressor::stressCoroutine(
-    ThroughputStats& stats) {
+    ThroughputStats& stats, OpLatencyRecorder* latency) {
   std::mt19937_64 gen(folly::Random::rand64());
   std::discrete_distribution<> opPoolDist(config_.opPoolDistribution.begin(),
                                           config_.opPoolDistribution.end());
@@ -106,8 +108,15 @@ folly::coro::Task<void> CacheComponentStressor::stressCoroutine(
       // Save requestId before co_await: req is a reference to a thread-local
       // that can be overwritten if the coroutine migrates threads.
       auto requestId = req.requestId;
+      const auto op = req.getOp();
+      const bool sampled = latency != nullptr && latency->shouldSample();
+      const auto opStart = sampled ? std::chrono::steady_clock::now()
+                                   : std::chrono::steady_clock::time_point{};
 
       OpResultType result = co_await executeOperation(stats, req, gen);
+      if (sampled) {
+        latency->record(op, std::chrono::steady_clock::now() - opStart);
+      }
 
       lastRequestId = requestId;
       if (requestId) {

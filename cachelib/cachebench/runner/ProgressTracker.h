@@ -15,6 +15,7 @@
  */
 
 #pragma once
+#include <optional>
 #include <string>
 
 #include "cachelib/cachebench/runner/Stressor.h"
@@ -46,6 +47,7 @@ class ProgressTracker final : public cachelib::PeriodicWorker {
   std::ofstream statsFile_;              // optional output file stream
   std::unique_ptr<StatsBase> prevStats_; // previous snapshot of cache stats to
                                          // perform deltas.
+  std::optional<OpLatencySnapshot> prevLatency_;
 };
 } // namespace cachebench
 } // namespace cachelib

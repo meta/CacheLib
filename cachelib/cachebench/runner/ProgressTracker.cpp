@@ -24,7 +24,8 @@ ProgressTracker::ProgressTracker(size_t instanceId,
                                  const std::string& detailedStatsFile)
     : instanceId_(instanceId),
       stressor_(s),
-      prevStats_(stressor_.getCacheStats()) {
+      prevStats_(stressor_.getCacheStats()),
+      prevLatency_(stressor_.getOpLatency()) {
   if (!detailedStatsFile.empty()) {
     statsFile_.open(detailedStatsFile, std::ios::app);
     statsFile_ << "=== Starting new run ===" << std::endl;
@@ -69,6 +70,14 @@ void ProgressTracker::work() {
     throughputStats.render(elapsedTimeNs, statsFile_);
 
     stressor_.renderWorkloadGeneratorStats(elapsedTimeNs, statsFile_);
+    if (auto latency = stressor_.getOpLatency()) {
+      auto interval = *latency;
+      if (prevLatency_) {
+        interval -= *prevLatency_;
+      }
+      interval.render(statsFile_, "== Sampled Op Latency Since Last ==");
+      prevLatency_ = std::move(latency);
+    }
     statsFile_ << std::endl;
   } else {
     std::cout << thStr << std::endl;
