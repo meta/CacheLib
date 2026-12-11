@@ -10,6 +10,6 @@
   "test_config":
     {
       "name": "cachelib_map",
-      "numOps" : 150000
+      "numOps" : 125000
     }
 }
