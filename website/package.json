@@ -50,7 +50,7 @@
     "ua-parser-js": "^1.0.33",
     "uuid": "^14.0.0",
     "webpack-dev-server": "^5.2.1",
-    "ws": "^8.17.1"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "babel-eslint": "^10.0.3",
@@ -76,7 +76,7 @@
     "webpack": "~5.105.0",
     "webpack-dev-middleware": "^5.3.4",
     "braces": "^3.0.3",
-    "ws": "^8.17.1",
+    "ws": "^8.23.0",
     "dompurify": "^3.4.17",
     "send": "^0.19.0",
     "serve-static": "^1.16.0",
