@@ -20,6 +20,7 @@
 #include <folly/Random.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/futures/Future.h>
+#include <folly/lang/Align.h>
 
 #include <algorithm>
 #include <cstring>
@@ -58,8 +59,10 @@ std::mt19937_64 payloadGenerator(std::string_view key, uint64_t generation) {
 
 // One worker writes these counters; the progress thread may sample them at
 // any time. Count completed outcomes separately so a live snapshot cannot
-// report more failures than attempts.
-struct CacheFrameworkStressor::WorkerStats {
+// report more failures than attempts. Workers' counters sit on separate cache
+// lines.
+struct alignas(folly::hardware_destructive_interference_size)
+    CacheFrameworkStressor::WorkerStats {
   struct Counter {
     std::atomic<uint64_t> value{0};
 
@@ -297,11 +300,15 @@ folly::coro::Task<void> CacheFrameworkStressor::stressCoroutine(
 folly::coro::Task<OpResultType> CacheFrameworkStressor::executeOperation(
     WorkerStats& stats, const Request& req) {
   const auto op = req.getOp();
-  std::string ownedKey(req.key);
+  // The request stays valid until this worker asks the generator for its next
+  // request, and the worker resumes only on its own thread, so views into the
+  // request remain valid across suspension.
+  std::string_view key = req.key;
+  std::string loneKey;
   if (op == OpType::kLoneGet || op == OpType::kLoneSet) {
-    ownedKey = Request::getUniqueKey();
+    loneKey = Request::getUniqueKey();
+    key = loneKey;
   }
-  std::string_view key = ownedKey;
 
   const size_t size = *req.sizeBegin;
   const uint32_t ttlSecs = req.ttlSecs;
@@ -311,7 +318,7 @@ folly::coro::Task<OpResultType> CacheFrameworkStressor::executeOperation(
   }
   const auto admFeatureMap =
       config_.admPolicy ? req.getAdmFeatureMap() : AdmissionFeatures{};
-  auto itemValue = req.itemValue;
+  const std::string& itemValue = req.itemValue;
 
   switch (op) {
   case OpType::kLoneSet:

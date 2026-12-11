@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <folly/lang/Align.h>
+
 #include "cachelib/cachebench/runner/Stressor.h"
 #include "cachelib/cachebench/workload/GeneratorBase.h"
 
@@ -49,7 +51,10 @@ class CacheStressorBase : public Stressor {
  protected:
   const StressorConfig config_; // config for the stress run
 
-  std::vector<ThroughputStats> throughputStats_; // thread local stats
+  // Each worker updates its own entry on every operation.
+  struct alignas(folly::hardware_destructive_interference_size)
+      WorkerThroughputStats : ThroughputStats {};
+  std::vector<WorkerThroughputStats> throughputStats_;
 
   std::unique_ptr<GeneratorBase> wg_; // workload generator
 

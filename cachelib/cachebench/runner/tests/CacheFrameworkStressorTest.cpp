@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -127,8 +128,9 @@ class FailingGenerator : public GeneratorBase {
 
 class EvictionGenerator : public GeneratorBase {
  public:
-  EvictionGenerator() {
+  explicit EvictionGenerator(const std::string& keyPrefix = "") {
     for (auto& key : keys_) {
+      key = keyPrefix + key;
       requests_.emplace_back(key, sizes_.begin(), sizes_.end(), OpType::kSet);
     }
     for (const auto op :
@@ -414,7 +416,8 @@ TEST(CacheFrameworkStressorTest, ValidatesEveryConfiguredComponent) {
       std::invalid_argument);
 }
 
-void verifyEvictionAndPromotion(const CacheConfig& lower) {
+void verifyEvictionAndPromotion(const CacheConfig& lower,
+                                const std::string& keyPrefix = "") {
   auto top = makeCacheConfig();
   // The four-MB pool has only four slots in this allocation class. Six sets
   // evict the first key before the reads and removal.
@@ -426,7 +429,7 @@ void verifyEvictionAndPromotion(const CacheConfig& lower) {
   workload.numOps = 10;
   workload.cacheFrameworkVerifyPayload = true;
   workload.cacheFrameworkValidation = "tier_movement";
-  auto generator = std::make_unique<EvictionGenerator>();
+  auto generator = std::make_unique<EvictionGenerator>(keyPrefix);
   auto* gate = generator.get();
   CacheFrameworkStressor stressor{config, workload, std::move(generator)};
   auto releaseGet = folly::makeGuard([gate] { gate->releaseGet(); });
@@ -477,6 +480,12 @@ void verifyEvictionAndPromotion(const CacheConfig& lower) {
 
 TEST(CacheFrameworkStressorTest, EvictsToRamAndPromotesOnPublicFind) {
   verifyEvictionAndPromotion(makeCacheConfig());
+}
+
+TEST(CacheFrameworkStressorTest, PromotesHeapAllocatedKeysAcrossSuspension) {
+  auto lower = makeCacheConfig();
+  lower.allocSizes = {256};
+  verifyEvictionAndPromotion(lower, std::string(24, 'k'));
 }
 
 interface::UnitResult setValue(interface::Cache& cache,
