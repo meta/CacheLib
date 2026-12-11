@@ -1,0 +1,49 @@
+{
+  "cache_config": {
+    "cacheFrameworkComponents": [
+      {
+        "allocator": "RAM",
+        "cacheSizeMB": 16,
+        "htBucketPower": 10,
+        "htLockPower": 10,
+        "allocSizes": [
+          1048576
+        ]
+      },
+      {
+        "allocator": "RAM",
+        "cacheSizeMB": 16,
+        "htBucketPower": 10,
+        "htLockPower": 10,
+        "allocSizes": [
+          128
+        ]
+      }
+    ]
+  },
+  "test_config": {
+    "name": "cache_framework",
+    "numOps": 20000,
+    "numThreads": 4,
+    "numKeys": 64,
+    "keySizeRange": [
+      8,
+      16
+    ],
+    "keySizeRangeProbability": [
+      1.0
+    ],
+    "valSizeRange": [
+      64
+    ],
+    "valSizeRangeProbability": [
+      1.0
+    ],
+    "getRatio": 0.9,
+    "setRatio": 0.1,
+    "delRatio": 0,
+    "populateItem": true,
+    "cacheFrameworkVerifyPayload": true,
+    "cacheFrameworkValidation": "tier_movement"
+  }
+}

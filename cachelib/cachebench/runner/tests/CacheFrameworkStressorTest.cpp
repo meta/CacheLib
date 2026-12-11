@@ -280,6 +280,39 @@ TEST(CacheFrameworkStressorTest, VerifiesPayloadsThroughPublicFind) {
   EXPECT_EQ(1, counters.at("verified_payloads"));
 }
 
+TEST(CacheFrameworkStressorTest, ValidatesIngressResidentWorkload) {
+  CacheConfig config;
+  config.cacheFrameworkComponents = {makeCacheConfig(), makeCacheConfig()};
+  auto workload = makeDeterministicStressorConfig();
+  workload.cacheFrameworkVerifyPayload = true;
+  workload.cacheFrameworkValidation = "ingress";
+  CacheFrameworkStressor stressor{config, workload,
+                                  std::make_unique<DeterministicGenerator>()};
+
+  stressor.start();
+  EXPECT_NO_THROW(stressor.finish());
+  folly::UserCounters counters;
+  stressor.getCacheStats()->render(counters);
+  EXPECT_EQ(1, counters.at("verified_payloads"));
+  EXPECT_EQ(0, counters.at("framework_errors"));
+  EXPECT_EQ(0, counters.at("composition_non_ingress_handles"));
+  EXPECT_EQ(0, counters.at("composition_evictions_published"));
+  EXPECT_EQ(0, counters.at("composition_promotions_published"));
+}
+
+TEST(CacheFrameworkStressorTest, FailsWhenRequestedTierMovementNeverHappens) {
+  CacheConfig config;
+  config.cacheFrameworkComponents = {makeCacheConfig(), makeCacheConfig()};
+  auto workload = makeDeterministicStressorConfig();
+  workload.cacheFrameworkVerifyPayload = true;
+  workload.cacheFrameworkValidation = "tier_movement";
+  CacheFrameworkStressor stressor{config, workload,
+                                  std::make_unique<DeterministicGenerator>()};
+
+  stressor.start();
+  EXPECT_THROW(stressor.finish(), std::runtime_error);
+}
+
 TEST(CacheFrameworkStressorTest, DetectsWrongKeysAndEveryCorruptedPayloadByte) {
   CacheFrameworkStressor stressor{makeCacheConfig(),
                                   makeDeterministicStressorConfig(),
@@ -391,6 +424,8 @@ void verifyEvictionAndPromotion(const CacheConfig& lower) {
   config.cacheFrameworkComponents = {top, lower};
   auto workload = makeDeterministicStressorConfig();
   workload.numOps = 10;
+  workload.cacheFrameworkVerifyPayload = true;
+  workload.cacheFrameworkValidation = "tier_movement";
   auto generator = std::make_unique<EvictionGenerator>();
   auto* gate = generator.get();
   CacheFrameworkStressor stressor{config, workload, std::move(generator)};
@@ -430,6 +465,14 @@ void verifyEvictionAndPromotion(const CacheConfig& lower) {
   EXPECT_GE(std::get<int64_t>(counters.at("component_1_find_calls").value), 2);
   EXPECT_GT(std::get<int64_t>(counters.at("component_0_hit_rate").value), 0);
   EXPECT_GT(std::get<int64_t>(counters.at("component_1_hit_rate").value), 0);
+  EXPECT_EQ(2, counters.at("verified_payloads"));
+  EXPECT_GT(
+      std::get<int64_t>(counters.at("composition_evictions_published").value),
+      0);
+  EXPECT_GT(
+      std::get<int64_t>(counters.at("composition_promotions_published").value),
+      0);
+  EXPECT_EQ(0, counters.at("composition_non_ingress_handles"));
 }
 
 TEST(CacheFrameworkStressorTest, EvictsToRamAndPromotesOnPublicFind) {

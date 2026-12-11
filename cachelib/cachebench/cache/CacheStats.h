@@ -25,6 +25,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -32,6 +33,7 @@
 #include "cachelib/allocator/memory/Slab.h"
 #include "cachelib/cachebench/cache/StatsBase.h"
 #include "cachelib/common/PercentileStats.h"
+#include "cachelib/interface/CompositionStats.h"
 #include "cachelib/interface/Stats.h"
 
 DECLARE_bool(report_api_latency);
@@ -1368,14 +1370,27 @@ class FrameworkStats : public StatsBase {
   FrameworkStats(std::vector<ComponentStats> components,
                  uint64_t gets,
                  uint64_t misses,
-                 uint64_t verifiedPayloads = 0)
+                 uint64_t verifiedPayloads = 0,
+                 interface::CompositionStats composition = {},
+                 uint64_t errors = 0,
+                 std::string validationMode = {})
       : components_(std::move(components)),
         gets_(gets),
         misses_(misses),
-        verifiedPayloads_(verifiedPayloads) {}
+        verifiedPayloads_(verifiedPayloads),
+        composition_(std::move(composition)),
+        errors_(errors),
+        validationMode_(std::move(validationMode)) {}
 
   FrameworkStats& operator+=(const StatsBase& otherBase) override {
     const auto& other = otherBase.as<FrameworkStats>();
+    if (hasValidation() || other.hasValidation()) {
+      std::ostringstream ignored;
+      combinedValidationPassed_ =
+          renderIsTestPassed(ignored) && other.renderIsTestPassed(ignored);
+      hasCombinedValidation_ = true;
+      validationMode_.clear();
+    }
     while (components_.size() < other.components_.size()) {
       components_.emplace_back(interface::CacheComponentStats{});
     }
@@ -1385,6 +1400,8 @@ class FrameworkStats : public StatsBase {
     gets_ += other.gets_;
     misses_ += other.misses_;
     verifiedPayloads_ += other.verifiedPayloads_;
+    composition_ += other.composition_;
+    errors_ += other.errors_;
     return *this;
   }
 
@@ -1398,6 +1415,10 @@ class FrameworkStats : public StatsBase {
     out << fmt::format("Cache Framework Hit Ratio: {:6.2f}%\n",
                        hitRatio(gets_, misses_));
     out << fmt::format("Verified payloads: {}\n", verifiedPayloads_);
+    out << fmt::format("framework_errors={}\n", errors_);
+    composition_.forEachCounter([&out](std::string_view name, uint64_t value) {
+      out << fmt::format("composition_{}={}\n", name, value);
+    });
     for (size_t i = 0; i < components_.size(); ++i) {
       if (components_.size() > 1) {
         out << fmt::format("Component[{}]\n", i);
@@ -1434,6 +1455,12 @@ class FrameworkStats : public StatsBase {
     aggregate.render(counters);
     counters["find_calls"] = static_cast<int64_t>(gets_);
     counters["verified_payloads"] = static_cast<int64_t>(verifiedPayloads_);
+    counters["framework_errors"] = static_cast<int64_t>(errors_);
+    composition_.forEachCounter(
+        [&counters](std::string_view name, uint64_t value) {
+          counters[fmt::format("composition_{}", name)] =
+              static_cast<int64_t>(value);
+        });
     counters["hit_rate"] = static_cast<int64_t>(100 * hitRatio(gets_, misses_));
   }
 
@@ -1460,6 +1487,62 @@ class FrameworkStats : public StatsBase {
     for (const auto& component : components_) {
       passed &= component.renderIsTestPassed(out);
     }
+    if (hasCombinedValidation_) {
+      out << (combinedValidationPassed_
+                  ? "Composition validation passed: all validated instances\n"
+                  : "Composition validation failed: at least one instance\n");
+      return passed && combinedValidationPassed_;
+    }
+    if (validationMode_.empty()) {
+      return passed;
+    }
+    const auto check = [&out, &passed](bool condition, std::string_view rule) {
+      if (!condition) {
+        out << fmt::format("Composition validation failed: {}\n", rule);
+        passed = false;
+      }
+    };
+    check(errors_ == 0, "no framework or worker errors");
+    check(misses_ <= gets_ && verifiedPayloads_ == gets_ - misses_,
+          "every GET hit has a verified payload");
+    check(verifiedPayloads_ > 0, "at least one GET payload was verified");
+    check(composition_.nonIngressHandles == 0,
+          "all public lookup handles originate at ingress");
+    check(composition_.readIngressHandles == verifiedPayloads_,
+          "every verified GET has an ingress handle ownership check");
+    check(composition_.readLookupCalls == gets_,
+          "every workload GET reached the public Cache API");
+    check(composition_.promotionRollbacks == 0, "no rolled back promotions");
+    check(composition_.promotionsFailed == 0, "no failed promotions");
+    check(composition_.evictionsFailed == 0, "no failed evictions");
+    check(composition_.evictionsDiscarded == 0,
+          "no discarded eviction completions in non-expiring workloads");
+    check(composition_.promotionsStarted ==
+              composition_.promotionsPublished + composition_.promotionsFailed +
+                  composition_.promotionsSuperseded,
+          "every promotion reached one terminal outcome");
+    check(composition_.evictionsAdmitted ==
+              composition_.evictionsPublished + composition_.evictionsFailed +
+                  composition_.evictionsCancelled +
+                  composition_.evictionsDiscarded,
+          "every admitted eviction reached one terminal outcome");
+    if (validationMode_ == "ingress") {
+      check(composition_.evictionsAdmitted == 0 &&
+                composition_.promotionsStarted == 0,
+            "ingress-resident workload attempts no tier movement");
+    } else if (validationMode_ == "tier_movement") {
+      check(composition_.evictionsPublished > 0 &&
+                composition_.promotionsPublished > 0 &&
+                composition_.evictionBytes > 0 &&
+                composition_.promotionBytes > 0,
+            "payloads moved to the lower tier and back to ingress");
+    } else {
+      check(false, "recognized validation mode");
+    }
+    if (passed) {
+      out << fmt::format("Composition validation passed: {}\n",
+                         validationMode_);
+    }
     return passed;
   }
 
@@ -1472,6 +1555,15 @@ class FrameworkStats : public StatsBase {
   uint64_t gets_;
   uint64_t misses_;
   uint64_t verifiedPayloads_;
+  interface::CompositionStats composition_;
+  uint64_t errors_;
+  std::string validationMode_;
+  bool hasCombinedValidation_{false};
+  bool combinedValidationPassed_{true};
+
+  bool hasValidation() const {
+    return hasCombinedValidation_ || !validationMode_.empty();
+  }
 };
 
 } // namespace cachebench

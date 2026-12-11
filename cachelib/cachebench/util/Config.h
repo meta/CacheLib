@@ -270,6 +270,11 @@ struct StressorConfig : public JSONConfig {
   // "sync_kv".
   std::string name;
 
+  // Optional cache_framework validation: "ingress" requires no tier movement;
+  // "tier_movement" requires completed evictions and promotions. Both require
+  // payload verification and reject operation/transfer errors.
+  std::string cacheFrameworkValidation{};
+
   // follow get misses with a set
   bool enableLookaside{false};
 

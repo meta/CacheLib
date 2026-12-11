@@ -79,6 +79,116 @@ TEST(CacheStatsTest, FrameworkAggregatesVerifiedPayloadCounts) {
   EXPECT_NE(std::string::npos, output.str().find("Verified payloads: 6"));
 }
 
+interface::CompositionStats validMovementStats() {
+  interface::CompositionStats stats;
+  stats.readLookupCalls = 4;
+  stats.readIngressHandles = 3;
+  stats.promotionsStarted = 2;
+  stats.promotionsPublished = 2;
+  stats.evictionsAdmitted = 4;
+  stats.evictionsPublished = 4;
+  stats.promotionBytes = 128;
+  stats.evictionBytes = 256;
+  return stats;
+}
+
+TEST(CacheStatsTest, FrameworkReportsAndAggregatesDirectCompositionCounters) {
+  const auto composition = validMovementStats();
+  FrameworkStats current{{}, 4, 1, 3, composition, 0, "tier_movement"};
+  current += FrameworkStats{{}, 4, 1, 3, composition, 0, "tier_movement"};
+
+  folly::UserCounters counters;
+  current.render(counters);
+  EXPECT_EQ(8, counters.at("composition_evictions_published"));
+  EXPECT_EQ(4, counters.at("composition_promotions_published"));
+  EXPECT_EQ(512, counters.at("composition_eviction_bytes"));
+  EXPECT_EQ(256, counters.at("composition_promotion_bytes"));
+  EXPECT_EQ(0, counters.at("framework_errors"));
+
+  std::ostringstream output;
+  current.render(output);
+  EXPECT_NE(std::string::npos,
+            output.str().find("composition_evictions_published=8"));
+  EXPECT_TRUE(current.renderIsTestPassed(output));
+  EXPECT_NE(std::string::npos,
+            output.str().find(
+                "Composition validation passed: all validated instances"));
+}
+
+TEST(CacheStatsTest, FrameworkAggregationCannotMaskFailedInstance) {
+  interface::CompositionStats noMovement;
+  noMovement.readLookupCalls = 4;
+  noMovement.readIngressHandles = 3;
+  for (const auto* policy : {"tier_movement", "ingress"}) {
+    FrameworkStats missingMovement{{}, 4, 1, 3, noMovement, 0, "tier_movement"};
+    auto other = std::string_view{policy} == "ingress" ? noMovement
+                                                       : validMovementStats();
+    missingMovement += FrameworkStats{{}, 4, 1, 3, other, 0, policy};
+
+    std::ostringstream output;
+    EXPECT_FALSE(missingMovement.renderIsTestPassed(output));
+    EXPECT_NE(std::string::npos, output.str().find("at least one instance"));
+  }
+}
+
+TEST(CacheStatsTest, FrameworkRejectsOwnershipAndTransferFailures) {
+  for (const auto member : {&interface::CompositionStats::nonIngressHandles,
+                            &interface::CompositionStats::promotionRollbacks,
+                            &interface::CompositionStats::promotionsFailed,
+                            &interface::CompositionStats::evictionsFailed,
+                            &interface::CompositionStats::evictionsDiscarded}) {
+    auto composition = validMovementStats();
+    composition.*member = 1;
+    if (member == &interface::CompositionStats::evictionsDiscarded) {
+      ++composition.evictionsAdmitted;
+    }
+    const FrameworkStats current{{}, 4, 1, 3, composition, 0, "tier_movement"};
+    std::ostringstream output;
+    EXPECT_FALSE(current.renderIsTestPassed(output));
+    EXPECT_NE(std::string::npos,
+              output.str().find("Composition validation failed"));
+  }
+}
+
+TEST(CacheStatsTest, FrameworkRejectsUnexercisedMovementAndPayloadValidation) {
+  for (const auto member : {&interface::CompositionStats::readLookupCalls,
+                            &interface::CompositionStats::readIngressHandles,
+                            &interface::CompositionStats::promotionsStarted,
+                            &interface::CompositionStats::evictionsAdmitted,
+                            &interface::CompositionStats::promotionsPublished,
+                            &interface::CompositionStats::evictionsPublished,
+                            &interface::CompositionStats::promotionBytes,
+                            &interface::CompositionStats::evictionBytes}) {
+    auto composition = validMovementStats();
+    composition.*member = 0;
+    const FrameworkStats current{{}, 4, 1, 3, composition, 0, "tier_movement"};
+    std::ostringstream output;
+    EXPECT_FALSE(current.renderIsTestPassed(output));
+  }
+  std::ostringstream output;
+  EXPECT_FALSE(
+      (FrameworkStats{{}, 4, 1, 2, validMovementStats(), 0, "tier_movement"}
+           .renderIsTestPassed(output)));
+  EXPECT_FALSE(
+      (FrameworkStats{{}, 0, 0, 0, validMovementStats(), 0, "tier_movement"}
+           .renderIsTestPassed(output)));
+  EXPECT_FALSE(
+      (FrameworkStats{{}, 4, 1, 3, validMovementStats(), 1, "tier_movement"}
+           .renderIsTestPassed(output)));
+}
+
+TEST(CacheStatsTest, FrameworkRejectsTierMovementInIngressBaseline) {
+  std::ostringstream output;
+  EXPECT_FALSE((FrameworkStats{{}, 4, 1, 3, validMovementStats(), 0, "ingress"}
+                    .renderIsTestPassed(output)));
+  interface::CompositionStats resident;
+  resident.readLookupCalls = 4;
+  resident.readIngressHandles = 3;
+  EXPECT_TRUE(
+      (FrameworkStats{{}, 4, 1, 3, resident, 0, "ingress"}.renderIsTestPassed(
+          output)));
+}
+
 TEST(CacheStatsTest, FrameworkAggregatesInstancesAndCalculatesDeltas) {
   const auto previous = makeFrameworkStats(1, 0);
   auto current = makeFrameworkStats(2, 1);

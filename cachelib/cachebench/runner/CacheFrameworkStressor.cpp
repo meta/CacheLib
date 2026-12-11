@@ -25,6 +25,7 @@
 #include <cstring>
 #include <functional>
 #include <random>
+#include <sstream>
 
 #include "cachelib/cachebench/cache/CacheStats.h"
 #include "cachelib/cachebench/cache/components/Components.h"
@@ -139,14 +140,18 @@ void CacheFrameworkStressor::start() {
       }
       for (auto& result : results) {
         auto completed = std::move(result).getTry();
-        if (completed.hasException() && !workerException_) {
-          workerException_ = completed.exception().to_exception_ptr();
+        if (completed.hasException()) {
+          workerErrors_.fetch_add(1, std::memory_order_relaxed);
+          if (!workerException_) {
+            workerException_ = completed.exception().to_exception_ptr();
+          }
         }
       }
       for (auto& worker : workers) {
         worker->join();
       }
     } catch (...) {
+      workerErrors_.fetch_add(1, std::memory_order_relaxed);
       workerException_ = std::current_exception();
     }
 
@@ -156,6 +161,9 @@ void CacheFrameworkStressor::start() {
 
 void CacheFrameworkStressor::finish() {
   CacheStressorBase::finish();
+  if (!config_.cacheFrameworkValidation.empty()) {
+    state_->instance_.cache_->drainTransfers();
+  }
   if (workerException_) {
     std::rethrow_exception(workerException_);
   }
@@ -163,6 +171,16 @@ void CacheFrameworkStressor::finish() {
       verifiedPayloads_.load(std::memory_order_relaxed) == 0) {
     throw std::runtime_error(
         "No GET hits were available for payload verification");
+  }
+  if (!config_.cacheFrameworkValidation.empty()) {
+    if (shouldTestStop()) {
+      throw std::runtime_error(
+          "Composition validation stopped before completion");
+    }
+    std::ostringstream validation;
+    if (!getCacheStats()->renderIsTestPassed(validation)) {
+      throw std::runtime_error(validation.str());
+    }
   }
 }
 
@@ -182,11 +200,24 @@ std::unique_ptr<StatsBase> CacheFrameworkStressor::getCacheStats() const {
   const auto throughput = aggregateThroughputStats();
   return std::make_unique<FrameworkStats>(
       std::move(components), throughput.get, throughput.getMiss,
-      verifiedPayloads_.load(std::memory_order_relaxed));
+      verifiedPayloads_.load(std::memory_order_relaxed),
+      state_->instance_.cache_->getCompositionStats(),
+      throughput.setFailure + workerErrors_.load(std::memory_order_relaxed),
+      config_.cacheFrameworkValidation);
 }
 
 const CacheConfig& CacheFrameworkStressor::validate(
     const CacheConfig& cacheConfig) const {
+  if (!config_.cacheFrameworkValidation.empty() &&
+      (!config_.cacheFrameworkVerifyPayload || config_.onlySetIfMiss ||
+       cacheConfig.cacheFrameworkComponents.size() != 2 ||
+       (config_.cacheFrameworkValidation != "ingress" &&
+        config_.cacheFrameworkValidation != "tier_movement"))) {
+    throw std::invalid_argument(
+        "cacheFrameworkValidation requires two RAM tiers, payload "
+        "verification, and an ingress or tier_movement policy; "
+        "onlySetIfMiss must be disabled");
+  }
   if (config_.usesChainedItems()) {
     throw std::invalid_argument(
         "CacheFrameworkStressor does not support chained items");
@@ -274,6 +305,10 @@ folly::coro::Task<OpResultType> CacheFrameworkStressor::executeOperation(
 
   const size_t size = *req.sizeBegin;
   const uint32_t ttlSecs = req.ttlSecs;
+  if (!config_.cacheFrameworkValidation.empty() && ttlSecs != 0) {
+    throw std::invalid_argument(
+        "Composition validation requires non-expiring requests");
+  }
   const auto admFeatureMap =
       config_.admPolicy ? req.getAdmFeatureMap() : AdmissionFeatures{};
   auto itemValue = req.itemValue;

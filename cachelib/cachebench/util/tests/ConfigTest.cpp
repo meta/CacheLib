@@ -129,6 +129,31 @@ TEST(StressorConfigTest, EnablesFrameworkPayloadVerification) {
                std::invalid_argument);
 }
 
+TEST(StressorConfigTest, ParsesFrameworkValidationModes) {
+  const StressorConfig defaults{folly::dynamic::object()};
+  EXPECT_TRUE(defaults.cacheFrameworkValidation.empty());
+  for (const auto* mode : {"ingress", "tier_movement"}) {
+    const StressorConfig config{folly::dynamic::object(
+        "name", "cache_framework")("cacheFrameworkVerifyPayload",
+                                   true)("cacheFrameworkValidation", mode)};
+    EXPECT_EQ(mode, config.cacheFrameworkValidation);
+  }
+}
+
+TEST(StressorConfigTest, RejectsUnsupportedFrameworkValidation) {
+  EXPECT_THROW(StressorConfig{folly::dynamic::object("name", "cache_framework")(
+                   "cacheFrameworkVerifyPayload",
+                   true)("cacheFrameworkValidation", "anything")},
+               std::invalid_argument);
+  EXPECT_THROW(StressorConfig{folly::dynamic::object("name", "cache_framework")(
+                   "cacheFrameworkValidation", "tier_movement")},
+               std::invalid_argument);
+  EXPECT_THROW(StressorConfig{folly::dynamic::object(
+                   "cacheFrameworkVerifyPayload",
+                   true)("cacheFrameworkValidation", "ingress")},
+               std::invalid_argument);
+}
+
 TEST(StressorConfigTest, DramIteratorDefaultsDisabled) {
   const StressorConfig config{folly::dynamic::object()};
 

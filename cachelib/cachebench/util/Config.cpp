@@ -61,6 +61,7 @@ StressorConfig::StressorConfig(const folly::dynamic& configJson) {
   JSONSetVal(configJson, ignoreOpCount);
   JSONSetVal(configJson, populateItem);
   JSONSetVal(configJson, cacheFrameworkVerifyPayload);
+  JSONSetVal(configJson, cacheFrameworkValidation);
 
   JSONSetVal(configJson, checkConsistency);
   JSONSetVal(configJson, touchValue);
@@ -138,6 +139,16 @@ StressorConfig::StressorConfig(const folly::dynamic& configJson) {
         "cacheFrameworkVerifyPayload requires the cache_framework stressor");
   }
 
+  if (cacheFrameworkValidation != "" && cacheFrameworkValidation != "ingress" &&
+      cacheFrameworkValidation != "tier_movement") {
+    throw std::invalid_argument(
+        "cacheFrameworkValidation must be ingress or tier_movement");
+  }
+  if (!cacheFrameworkValidation.empty() && !cacheFrameworkVerifyPayload) {
+    throw std::invalid_argument(
+        "cacheFrameworkValidation requires cacheFrameworkVerifyPayload");
+  }
+
   if (usesDramIterator() && dramIteratorIntervalMs == 0) {
     throw std::invalid_argument(
         "dramIteratorIntervalMs must be greater than 0 when dram iterator is "
@@ -151,7 +162,7 @@ StressorConfig::StressorConfig(const folly::dynamic& configJson) {
   // If you added new fields to the configuration, update the JSONSetVal
   // to make them available for the json configs and increment the size
   // below
-  checkCorrectSize<StressorConfig, 624>();
+  checkCorrectSize<StressorConfig, 656>();
 }
 
 bool StressorConfig::usesDramIterator() const {

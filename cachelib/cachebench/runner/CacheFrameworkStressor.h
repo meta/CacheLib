@@ -87,6 +87,7 @@ class CacheFrameworkStressor : public CacheStressorBase {
                      std::string_view key) const;
 
   std::atomic<uint64_t> verifiedPayloads_{0};
+  std::atomic<uint64_t> workerErrors_{0};
 
   struct CacheFrameworkState;
   std::unique_ptr<CacheFrameworkState> state_;
