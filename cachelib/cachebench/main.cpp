@@ -18,6 +18,7 @@
 #include <folly/logging/LoggerDB.h>
 #include <gflags/gflags.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <thread>
@@ -156,7 +157,7 @@ bool runAllRunners(std::chrono::seconds progress) {
 
   // Start each Runner in a separate thread since run() is blocking
   std::vector<std::thread> threads;
-  std::vector<bool> results(runnerInstances.size(), false);
+  std::vector<uint8_t> results(runnerInstances.size(), false);
   threads.reserve(runnerInstances.size());
 
   for (uint32_t i = 0; i < runnerInstances.size(); ++i) {
@@ -171,7 +172,12 @@ bool runAllRunners(std::chrono::seconds progress) {
     t.join();
   }
 
-  std::cout << facebook::cachelib::cachebench::AggregatedStats(runnerInstances);
+  if (std::ranges::all_of(runnerInstances, [](auto& runner) {
+        return runner.getCacheStats() != nullptr;
+      })) {
+    std::cout
+        << facebook::cachelib::cachebench::AggregatedStats(runnerInstances);
+  }
 
   return std::ranges::all_of(results, [](bool result) { return result; });
 }

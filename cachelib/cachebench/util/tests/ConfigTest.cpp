@@ -14,12 +14,120 @@
  * limitations under the License.
  */
 
+#include <folly/FileUtil.h>
+#include <folly/testing/TestUtil.h>
 #include <gtest/gtest.h>
+
+#include <map>
+#include <string>
 
 #include "cachelib/cachebench/util/Config.h"
 
 namespace facebook::cachelib::cachebench {
 namespace {
+
+TEST(CacheBenchConfigTest, CustomizesEveryFrameworkComponentExactlyOnce) {
+  const folly::test::TemporaryFile file;
+  const std::string configJson = R"json([
+    {
+      "cache_config": {
+        "cacheSizeMB": 100,
+        "cacheFrameworkComponents": [
+          {"allocator": "RAM", "cacheSizeMB": 8},
+          {"allocator": "flash", "cacheSizeMB": 16, "navyEncryption": true}
+        ]
+      },
+      "test_config": {}
+    },
+    {
+      "cache_config": {"allocator": "RAM", "cacheSizeMB": 32},
+      "test_config": {}
+    }
+  ])json";
+  ASSERT_TRUE(folly::writeFile(configJson, file.path().c_str()));
+
+  std::map<uint64_t, size_t> calls;
+  const CacheBenchConfig config{
+      file.path().string(), [&](CacheConfig cache) {
+        ++calls[cache.cacheSizeMB];
+        cache.nvmWriteBytesCallback = [] { return 123.0; };
+        if (cache.navyEncryption) {
+          cache.createEncryptor = [] {
+            return std::shared_ptr<navy::DeviceEncryptor>{};
+          };
+        }
+        return cache;
+      }};
+
+  const std::map<uint64_t, size_t> expected{{8, 1}, {16, 1}, {32, 1}, {100, 1}};
+  EXPECT_EQ(expected, calls);
+  const auto& framework = config.getCacheConfig(0);
+  ASSERT_EQ(2, framework.cacheFrameworkComponents.size());
+  EXPECT_TRUE(framework.nvmWriteBytesCallback);
+  EXPECT_TRUE(framework.cacheFrameworkComponents[0].nvmWriteBytesCallback);
+  EXPECT_TRUE(framework.cacheFrameworkComponents[1].nvmWriteBytesCallback);
+  EXPECT_TRUE(framework.cacheFrameworkComponents[1].createEncryptor);
+  EXPECT_TRUE(config.getCacheConfig(1).nvmWriteBytesCallback);
+}
+
+TEST(CacheConfigTest, FrameworkDefaultsToSingleComponent) {
+  const CacheConfig config{
+      folly::dynamic::object("allocator", "RAM")("cacheSizeMB", 8)};
+
+  EXPECT_TRUE(config.cacheFrameworkComponents.empty());
+  EXPECT_EQ("RAM", config.allocator);
+  EXPECT_EQ(8, config.cacheSizeMB);
+}
+
+TEST(CacheConfigTest, ParsesOrderedFrameworkComponents) {
+  const CacheConfig config{folly::dynamic::object(
+      "cacheFrameworkComponents",
+      folly::dynamic::array(
+          folly::dynamic::object("allocator", "RAM")("cacheSizeMB", 8),
+          folly::dynamic::object("allocator", "flash")("cacheSizeMB", 16)))};
+
+  ASSERT_EQ(2, config.cacheFrameworkComponents.size());
+  EXPECT_EQ("RAM", config.cacheFrameworkComponents[0].allocator);
+  EXPECT_EQ(8, config.cacheFrameworkComponents[0].cacheSizeMB);
+  EXPECT_EQ("flash", config.cacheFrameworkComponents[1].allocator);
+  EXPECT_EQ(16, config.cacheFrameworkComponents[1].cacheSizeMB);
+}
+
+TEST(CacheConfigTest, RejectsInvalidFrameworkComponents) {
+  EXPECT_THROW(CacheConfig{folly::dynamic::object("cacheFrameworkComponents",
+                                                  folly::dynamic::array())},
+               std::invalid_argument);
+  EXPECT_THROW(
+      CacheConfig{folly::dynamic::object("cacheFrameworkComponents", "RAM")},
+      folly::TypeError);
+  EXPECT_THROW(CacheConfig{folly::dynamic::object(
+                   "cacheFrameworkComponents", folly::dynamic::array("RAM"))},
+               folly::TypeError);
+  EXPECT_THROW(
+      CacheConfig{folly::dynamic::object(
+          "cacheFrameworkComponents",
+          folly::dynamic::array(folly::dynamic::object("allocator", "LRU")))},
+      std::invalid_argument);
+}
+
+TEST(CacheConfigTest, RejectsNestedFrameworkTopologies) {
+  EXPECT_THROW(CacheConfig{folly::dynamic::object(
+                   "cacheFrameworkComponents",
+                   folly::dynamic::array(folly::dynamic::object(
+                       "cacheFrameworkComponents", folly::dynamic::array())))},
+               std::invalid_argument);
+}
+
+TEST(StressorConfigTest, EnablesFrameworkPayloadVerification) {
+  const StressorConfig defaults{folly::dynamic::object()};
+  EXPECT_FALSE(defaults.cacheFrameworkVerifyPayload);
+  const StressorConfig config{folly::dynamic::object("name", "cache_framework")(
+      "cacheFrameworkVerifyPayload", true)};
+  EXPECT_TRUE(config.cacheFrameworkVerifyPayload);
+  EXPECT_THROW(StressorConfig{folly::dynamic::object(
+                   "cacheFrameworkVerifyPayload", true)},
+               std::invalid_argument);
+}
 
 TEST(StressorConfigTest, DramIteratorDefaultsDisabled) {
   const StressorConfig config{folly::dynamic::object()};

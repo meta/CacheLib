@@ -16,6 +16,11 @@
 
 #include "cachelib/cachebench/runner/Runner.h"
 
+#include <folly/logging/xlog.h>
+
+#include <exception>
+#include <utility>
+
 #include "cachelib/cachebench/cache/CacheStats.h"
 #include "cachelib/cachebench/runner/ProgressTracker.h"
 #include "cachelib/cachebench/runner/Stressor.h"
@@ -24,9 +29,24 @@ namespace facebook {
 namespace cachelib {
 namespace cachebench {
 Runner::Runner(size_t instanceId, const CacheBenchConfig& config)
-    : instanceId_(instanceId),
-      stressor_{Stressor::makeStressor(config.getCacheConfig(instanceId),
-                                       config.getStressorConfig(instanceId))} {}
+    : Runner(instanceId,
+             Stressor::makeStressor(config.getCacheConfig(instanceId),
+                                    config.getStressorConfig(instanceId))) {}
+
+Runner::Runner(size_t instanceId, std::unique_ptr<Stressor> stressor)
+    : instanceId_(instanceId), stressor_(std::move(stressor)) {}
+
+bool Runner::finish() {
+  try {
+    stressor_->finish();
+    return true;
+  } catch (const std::exception& error) {
+    XLOGF(ERR, "CacheBench instance {} failed: {}", instanceId_, error.what());
+  } catch (...) {
+    XLOGF(ERR, "CacheBench instance {} failed: unknown exception", instanceId_);
+  }
+  return false;
+}
 
 bool Runner::run(std::chrono::seconds progressInterval,
                  const std::string& progressStatsFile,
@@ -35,16 +55,20 @@ bool Runner::run(std::chrono::seconds progressInterval,
 
   stressor_->start();
 
-  if (!tracker.start(progressInterval)) {
+  if (progressInterval.count() > 0 && !tracker.start(progressInterval)) {
     throw std::runtime_error("Cannot start ProgressTracker.");
   }
 
-  stressor_->finish();
+  const bool finished = finish();
+  tracker.stop();
+  if (!finished) {
+    stressor_.reset();
+    return false;
+  }
 
   durationNs_ = stressor_->getTestDurationNs();
   cacheStats_ = stressor_->getCacheStats();
   opsStats_ = stressor_->aggregateThroughputStats();
-  tracker.stop();
 
   bool passed;
   if (progressStatsFile.empty()) {
@@ -68,7 +92,10 @@ bool Runner::run(std::chrono::seconds progressInterval,
 
 bool Runner::run(folly::UserCounters& counters) {
   stressor_->start();
-  stressor_->finish();
+  if (!finish()) {
+    stressor_.reset();
+    return false;
+  }
 
   BENCHMARK_SUSPEND {
     uint64_t durationNs = stressor_->getTestDurationNs();

@@ -19,11 +19,108 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "cachelib/cachebench/cache/CacheStats.h"
 
 namespace facebook::cachelib::cachebench {
 namespace {
+
+FrameworkStats makeFrameworkStats(uint64_t gets,
+                                  uint64_t misses,
+                                  bool singleComponent = false) {
+  interface::CacheComponentStats top;
+  top.find_.throughput_.calls_ = gets;
+  top.find_.throughput_.hits_ = singleComponent ? gets - misses : 0;
+  top.find_.throughput_.misses_ = singleComponent ? misses : gets;
+  interface::CacheComponentStats lower;
+  lower.find_.throughput_.calls_ = gets;
+  lower.find_.throughput_.hits_ = gets - misses;
+  lower.find_.throughput_.misses_ = misses;
+  std::vector<ComponentStats> components;
+  components.emplace_back(std::move(top));
+  if (!singleComponent) {
+    components.emplace_back(std::move(lower));
+  }
+  return FrameworkStats{std::move(components), gets, misses};
+}
+
+TEST(CacheStatsTest, FrameworkCountsLowerComponentHitAsOnePublicHit) {
+  const auto before = makeFrameworkStats(0, 0);
+  const auto current = makeFrameworkStats(1, 0);
+
+  const auto rates = current.getHitRatios(before);
+  EXPECT_DOUBLE_EQ(100, rates.at("overall"));
+  EXPECT_DOUBLE_EQ(0, rates.at("component_0"));
+  EXPECT_DOUBLE_EQ(100, rates.at("component_1"));
+
+  folly::UserCounters counters;
+  current.render(counters);
+  EXPECT_EQ(1, counters.at("find_calls"));
+  EXPECT_EQ(10000, counters.at("hit_rate"));
+  EXPECT_EQ(1, counters.at("component_0_find_calls"));
+  EXPECT_EQ(1, counters.at("component_1_find_calls"));
+
+  std::ostringstream output;
+  current.render(output);
+  EXPECT_NE(std::string::npos, output.str().find("Component[0]"));
+  EXPECT_NE(std::string::npos, output.str().find("Component[1]"));
+}
+
+TEST(CacheStatsTest, FrameworkAggregatesVerifiedPayloadCounts) {
+  FrameworkStats current{{}, 5, 2, 3};
+  current += FrameworkStats{{}, 4, 1, 3};
+
+  folly::UserCounters counters;
+  current.render(counters);
+  EXPECT_EQ(6, counters.at("verified_payloads"));
+  std::ostringstream output;
+  current.render(output);
+  EXPECT_NE(std::string::npos, output.str().find("Verified payloads: 6"));
+}
+
+TEST(CacheStatsTest, FrameworkAggregatesInstancesAndCalculatesDeltas) {
+  const auto previous = makeFrameworkStats(1, 0);
+  auto current = makeFrameworkStats(2, 1);
+  current += makeFrameworkStats(1, 0);
+
+  EXPECT_DOUBLE_EQ(50, current.getHitRatios(previous).at("overall"));
+  folly::UserCounters counters;
+  current.render(counters);
+  EXPECT_EQ(3, counters.at("find_calls"));
+  EXPECT_EQ(3, counters.at("component_0_find_calls"));
+  EXPECT_EQ(3, counters.at("component_1_find_calls"));
+}
+
+TEST(CacheStatsTest, FrameworkAggregatesDifferentComponentCountsInEitherOrder) {
+  for (bool singleFirst : {false, true}) {
+    auto aggregate =
+        singleFirst ? makeFrameworkStats(1, 0, true) : makeFrameworkStats(2, 1);
+    const auto other =
+        singleFirst ? makeFrameworkStats(2, 1) : makeFrameworkStats(1, 0, true);
+    aggregate += other;
+
+    folly::UserCounters counters;
+    aggregate.render(counters);
+    EXPECT_EQ(3, counters.at("find_calls"));
+    EXPECT_EQ(6666, counters.at("hit_rate"));
+    EXPECT_EQ(3, counters.at("component_0_find_calls"));
+    EXPECT_EQ(2, counters.at("component_1_find_calls"));
+  }
+}
+
+TEST(CacheStatsTest, FrameworkUsesZeroBaselineForAdditionalComponents) {
+  const auto previous = makeFrameworkStats(1, 0, true);
+  auto current = makeFrameworkStats(1, 0, true);
+  current += makeFrameworkStats(2, 1);
+
+  const auto rates = current.getHitRatios(previous);
+  EXPECT_DOUBLE_EQ(50, rates.at("overall"));
+  EXPECT_DOUBLE_EQ(50, rates.at("component_1"));
+  std::ostringstream output;
+  current.render(previous, output);
+  EXPECT_NE(std::string::npos, output.str().find("Component[1]"));
+}
 
 TEST(CacheStatsTest, AggregationKeepsOnlyAggregatableDramIteratorStats) {
   Stats aggregate;

@@ -20,6 +20,7 @@
 #include <folly/Range.h>
 #include <gflags/gflags.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -1358,6 +1359,119 @@ class SyncKVStats : public StatsBase {
       out << fmt::format("{:20} {:8} : {:>10} ns\n", label, pct, value);
     }
   }
+};
+
+// Keeps component-level operations separate from the user-facing hit ratio:
+// a miss in the top component followed by a lower-component hit is one hit.
+class FrameworkStats : public StatsBase {
+ public:
+  FrameworkStats(std::vector<ComponentStats> components,
+                 uint64_t gets,
+                 uint64_t misses,
+                 uint64_t verifiedPayloads = 0)
+      : components_(std::move(components)),
+        gets_(gets),
+        misses_(misses),
+        verifiedPayloads_(verifiedPayloads) {}
+
+  FrameworkStats& operator+=(const StatsBase& otherBase) override {
+    const auto& other = otherBase.as<FrameworkStats>();
+    while (components_.size() < other.components_.size()) {
+      components_.emplace_back(interface::CacheComponentStats{});
+    }
+    for (size_t i = 0; i < other.components_.size(); ++i) {
+      components_[i] += other.components_[i];
+    }
+    gets_ += other.gets_;
+    misses_ += other.misses_;
+    verifiedPayloads_ += other.verifiedPayloads_;
+    return *this;
+  }
+
+  std::string progress(const StatsBase& prevStats) const override {
+    return fmt::format("{} cache components. Hit Ratio {:6.2f}%.",
+                       components_.size(),
+                       getHitRatios(prevStats).at("overall"));
+  }
+
+  void render(std::ostream& out) const override {
+    out << fmt::format("Cache Framework Hit Ratio: {:6.2f}%\n",
+                       hitRatio(gets_, misses_));
+    out << fmt::format("Verified payloads: {}\n", verifiedPayloads_);
+    for (size_t i = 0; i < components_.size(); ++i) {
+      if (components_.size() > 1) {
+        out << fmt::format("Component[{}]\n", i);
+      }
+      components_[i].render(out);
+    }
+  }
+
+  void render(const StatsBase& prevStatsBase,
+              std::ostream& out) const override {
+    const auto& previous = prevStatsBase.as<FrameworkStats>();
+    const ComponentStats empty{interface::CacheComponentStats{}};
+    out << progress(previous) << '\n';
+    for (size_t i = 0; i < components_.size(); ++i) {
+      if (components_.size() > 1) {
+        out << fmt::format("Component[{}]\n", i);
+      }
+      components_[i].render(
+          i < previous.components_.size() ? previous.components_[i] : empty,
+          out);
+    }
+  }
+
+  void render(folly::UserCounters& counters) const override {
+    ComponentStats aggregate{interface::CacheComponentStats{}};
+    for (size_t i = 0; i < components_.size(); ++i) {
+      aggregate += components_[i];
+      folly::UserCounters componentCounters;
+      components_[i].render(componentCounters);
+      for (const auto& [name, value] : componentCounters) {
+        counters[fmt::format("component_{}_{}", i, name)] = value;
+      }
+    }
+    aggregate.render(counters);
+    counters["find_calls"] = static_cast<int64_t>(gets_);
+    counters["verified_payloads"] = static_cast<int64_t>(verifiedPayloads_);
+    counters["hit_rate"] = static_cast<int64_t>(100 * hitRatio(gets_, misses_));
+  }
+
+  std::map<std::string, double> getHitRatios(
+      const StatsBase& prevStatsBase) const override {
+    const auto& previous = prevStatsBase.as<FrameworkStats>();
+    const ComponentStats empty{interface::CacheComponentStats{}};
+    std::map<std::string, double> rates{
+        {"overall",
+         hitRatio(gets_ - previous.gets_, misses_ - previous.misses_)}};
+    for (size_t i = 0; i < components_.size(); ++i) {
+      rates[fmt::format("component_{}", i)] =
+          components_[i]
+              .getHitRatios(i < previous.components_.size()
+                                ? previous.components_[i]
+                                : empty)
+              .at("overall");
+    }
+    return rates;
+  }
+
+  bool renderIsTestPassed(std::ostream& out) const override {
+    bool passed = true;
+    for (const auto& component : components_) {
+      passed &= component.renderIsTestPassed(out);
+    }
+    return passed;
+  }
+
+ private:
+  static double hitRatio(uint64_t gets, uint64_t misses) {
+    return gets == 0 ? 0.0 : 100.0 * (gets - std::min(gets, misses)) / gets;
+  }
+
+  std::vector<ComponentStats> components_;
+  uint64_t gets_;
+  uint64_t misses_;
+  uint64_t verifiedPayloads_;
 };
 
 } // namespace cachebench

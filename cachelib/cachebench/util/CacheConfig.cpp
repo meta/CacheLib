@@ -27,6 +27,33 @@ namespace cachelib {
 namespace cachebench {
 CacheConfig::CacheConfig(const folly::dynamic& configJson) {
   JSONSetVal(configJson, allocator);
+  if (const auto* components = configJson.get_ptr("cacheFrameworkComponents")) {
+    if (!components->isArray()) {
+      folly::throw_exception<folly::TypeError>("array", components->type());
+    }
+    if (components->empty()) {
+      throw std::invalid_argument(
+          "cacheFrameworkComponents must contain at least one component");
+    }
+    for (const auto& component : *components) {
+      if (!component.isObject()) {
+        folly::throw_exception<folly::TypeError>("object", component.type());
+      }
+      if (component.get_ptr("cacheFrameworkComponents")) {
+        throw std::invalid_argument(
+            "cacheFrameworkComponents must not contain nested topologies");
+      }
+      CacheConfig componentConfig{component};
+      if (componentConfig.allocator != "RAM" &&
+          componentConfig.allocator != "flash" &&
+          componentConfig.allocator != "consistent_flash") {
+        throw std::invalid_argument(
+            "cacheFrameworkComponents requires RAM, flash, or "
+            "consistent_flash allocators");
+      }
+      cacheFrameworkComponents.push_back(std::move(componentConfig));
+    }
+  }
   JSONSetVal(configJson, cacheDir);
   JSONSetVal(configJson, cacheSizeMB);
   JSONSetVal(configJson, poolRebalanceIntervalSec);
@@ -206,7 +233,7 @@ CacheConfig::CacheConfig(const folly::dynamic& configJson) {
   // if you added new fields to the configuration, update the JSONSetVal
   // to make them available for the json configs and increment the size
   // below
-  checkCorrectSize<CacheConfig, 1192>();
+  checkCorrectSize<CacheConfig, 1216>();
 
   if (numPools != poolSizes.size()) {
     throw std::invalid_argument(fmt::format(

@@ -1,0 +1,24 @@
+// @nolint single-RAM sanity workload through the public Cache framework.
+{
+  "cache_config": {
+    "allocator": "RAM",
+    "cacheSizeMB": 64,
+    "poolRebalanceIntervalSec": 0,
+    "htBucketPower": 16,
+    "htLockPower": 12,
+    "allocSizes": [128, 2048]
+  },
+  "test_config": {
+    "name": "cache_framework",
+    "numOps": 10000,
+    "numThreads": 4,
+    "numKeys": 1000,
+    "keySizeRange": [16, 32],
+    "keySizeRangeProbability": [1.0],
+    "valSizeRange": [64, 1024],
+    "valSizeRangeProbability": [0.8, 0.2],
+    "getRatio": 0.60,
+    "setRatio": 0.35,
+    "delRatio": 0.05
+  }
+}

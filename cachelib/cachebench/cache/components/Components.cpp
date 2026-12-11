@@ -16,6 +16,8 @@
 
 #include "cachelib/cachebench/cache/components/Components.h"
 
+#include <utility>
+
 using namespace facebook::cachelib::interface;
 
 namespace facebook::cachelib::cachebench {
@@ -34,6 +36,25 @@ std::unique_ptr<CacheComponent> createCacheComponent(
         << "Unexpected allocator " << config.allocator;
     return createRAMCacheComponent(config);
   }
+}
+
+CacheFrameworkInstance createCacheFramework(const CacheConfig& config) {
+  CacheFrameworkInstance result;
+  std::vector<std::unique_ptr<CacheComponent>> components;
+  auto addComponent = [&](const CacheConfig& componentConfig) {
+    auto component = createCacheComponent(componentConfig);
+    result.components_.push_back(component.get());
+    components.push_back(std::move(component));
+  };
+  if (config.cacheFrameworkComponents.empty()) {
+    addComponent(config);
+  } else {
+    for (const auto& componentConfig : config.cacheFrameworkComponents) {
+      addComponent(componentConfig);
+    }
+  }
+  result.cache_ = std::make_unique<interface::Cache>(std::move(components));
+  return result;
 }
 
 } // namespace facebook::cachelib::cachebench

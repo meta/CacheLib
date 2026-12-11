@@ -16,7 +16,11 @@
 
 #pragma once
 
+#include <memory>
+#include <vector>
+
 #include "cachelib/cachebench/util/CacheConfig.h"
+#include "cachelib/interface/Cache.h"
 #include "cachelib/interface/CacheComponent.h"
 
 namespace facebook::cachelib::cachebench {
@@ -26,5 +30,18 @@ constexpr uint64_t MB = KB * 1024ULL;
 
 std::unique_ptr<interface::CacheComponent> createCacheComponent(
     const CacheConfig& config);
+
+// An assembled user-facing Cache together with non-owning pointers to the
+// components it owns. The component pointers are retained for statistics;
+// cache operations must go through cache_.
+struct CacheFrameworkInstance {
+  std::unique_ptr<interface::Cache> cache_;
+  std::vector<interface::CacheComponent*> components_;
+};
+
+// Build the configured components in order, with component zero as the top
+// cache. Cache owns the components and the routes between adjacent components.
+// If cacheFrameworkComponents is absent, wrap the one configured component.
+CacheFrameworkInstance createCacheFramework(const CacheConfig& config);
 
 } // namespace facebook::cachelib::cachebench

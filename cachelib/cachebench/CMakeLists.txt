@@ -30,6 +30,7 @@ add_library (cachelib_cachebench
   ./consistency/ValueHistory.cpp
   ./consistency/ValueTracker.cpp
   ./runner/CacheComponentStressor.cpp
+  ./runner/CacheFrameworkStressor.cpp
   ./runner/CacheStressorBase.cpp
   ./runner/FastShutdown.cpp
   ./runner/IntegrationStressor.cpp

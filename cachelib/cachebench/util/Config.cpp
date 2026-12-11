@@ -60,6 +60,7 @@ StressorConfig::StressorConfig(const folly::dynamic& configJson) {
   JSONSetVal(configJson, onlySetIfMiss);
   JSONSetVal(configJson, ignoreOpCount);
   JSONSetVal(configJson, populateItem);
+  JSONSetVal(configJson, cacheFrameworkVerifyPayload);
 
   JSONSetVal(configJson, checkConsistency);
   JSONSetVal(configJson, touchValue);
@@ -130,6 +131,11 @@ StressorConfig::StressorConfig(const folly::dynamic& configJson) {
   if (!traceFileName.empty() && !traceFileNames.empty()) {
     throw std::invalid_argument(
         fmt::format("set only one of traceFileName or traceFileNames"));
+  }
+
+  if (cacheFrameworkVerifyPayload && name != "cache_framework") {
+    throw std::invalid_argument(
+        "cacheFrameworkVerifyPayload requires the cache_framework stressor");
   }
 
   if (usesDramIterator() && dramIteratorIntervalMs == 0) {
@@ -205,8 +211,12 @@ CacheBenchConfig::CacheBenchConfig(
                          : stressorConfig;
     if (configJson.count("cache_config")) {
       cacheConfig = CacheConfig{configJson["cache_config"]};
-      cacheConfig = cacheConfigCustomizer ? cacheConfigCustomizer(cacheConfig)
-                                          : cacheConfig;
+      if (cacheConfigCustomizer) {
+        for (auto& component : cacheConfig.cacheFrameworkComponents) {
+          component = cacheConfigCustomizer(component);
+        }
+        cacheConfig = cacheConfigCustomizer(cacheConfig);
+      }
     }
   };
 

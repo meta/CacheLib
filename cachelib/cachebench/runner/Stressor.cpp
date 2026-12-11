@@ -21,6 +21,7 @@
 #include "cachelib/allocator/CacheAllocator.h"
 #include "cachelib/cachebench/runner/AsyncCacheStressor.h"
 #include "cachelib/cachebench/runner/CacheComponentStressor.h"
+#include "cachelib/cachebench/runner/CacheFrameworkStressor.h"
 #include "cachelib/cachebench/runner/CacheStressor.h"
 #include "cachelib/cachebench/runner/FastShutdown.h"
 #include "cachelib/cachebench/runner/IntegrationStressor.h"
@@ -218,6 +219,9 @@ std::unique_ptr<Stressor> Stressor::makeStressor(
   } else if (stressorConfig.name == "sync_kv") {
     return std::make_unique<SyncKVStressor>(cacheConfig, stressorConfig,
                                             makeGenerator(stressorConfig));
+  } else if (stressorConfig.name == "cache_framework") {
+    return std::make_unique<CacheFrameworkStressor>(
+        cacheConfig, stressorConfig, makeGenerator(stressorConfig));
   } else if (stressorConfig.name == "object_cache") {
     auto generator = makeGenerator(stressorConfig);
     if (cacheConfig.allocator == "LRU") {

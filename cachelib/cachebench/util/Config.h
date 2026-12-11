@@ -266,7 +266,8 @@ struct StressorConfig : public JSONConfig {
   // standard stress test using the workload config against an instance of the
   // cache defined by the CacheConfig. Other supported options are
   // "high_refcount", "cachelib_map", "cachelib_range_map", "fast_shutdown",
-  // "async", "object_cache", "cache_component", and "sync_kv"
+  // "async", "object_cache", "cache_component", "cache_framework", and
+  // "sync_kv".
   std::string name;
 
   // follow get misses with a set
@@ -284,6 +285,12 @@ struct StressorConfig : public JSONConfig {
   // this option is ignored since the consistency check fills in a sequence
   // number into the item.
   bool populateItem{true};
+
+  // For cache_framework, write a generated payload on SET and verify its key,
+  // size, and bytes on every GET hit. Requires values of at least 24 bytes
+  // and at least one verified hit. Replaces ordinary or trace payloads and
+  // does not check operation ordering.
+  bool cacheFrameworkVerifyPayload{false};
 
   // If enabled, stressor will verify operations' results are consistent.
   bool checkConsistency{false};

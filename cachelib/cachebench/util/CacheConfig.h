@@ -91,6 +91,11 @@ struct CacheConfig : public JSONConfig {
   // by defaullt, lru allocator. can be set to LRU-2Q.
   std::string allocator{"LRU"};
 
+  // Ordered components for the cache_framework stressor. Component zero is
+  // the top cache; adjacent components are connected for eviction and lookup.
+  // Empty preserves the single-component configuration on this CacheConfig.
+  std::vector<CacheConfig> cacheFrameworkComponents;
+
   // if set, we will persist the cache across cachebench runs. The directory
   // is used to store some metadata about the cache.
   std::string cacheDir;

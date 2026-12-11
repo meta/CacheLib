@@ -18,6 +18,7 @@
 
 #include <folly/Benchmark.h>
 
+#include <memory>
 #include <string>
 
 #include "cachelib/cachebench/runner/Stressor.h"
@@ -36,6 +37,7 @@ class Runner {
   //                              contains both the stressor configuration and
   //                              the cache configuration.
   Runner(size_t instanceId, const CacheBenchConfig& config);
+  Runner(size_t instanceId, std::unique_ptr<Stressor> stressor);
 
   // @param progressInterval    the interval at which periodic progress of the
   //                            benchmark run is reported/tracked.
@@ -81,6 +83,7 @@ class Runner {
   ThroughputStats opsStats_;
   uint64_t durationNs_{0};
 
+  bool finish();
   bool render(std::ostream& os);
 };
 } // namespace cachebench

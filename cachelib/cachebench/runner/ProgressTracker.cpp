@@ -33,9 +33,6 @@ ProgressTracker::ProgressTracker(size_t instanceId,
 
 ProgressTracker::~ProgressTracker() {
   try {
-    if (statsFile_.is_open()) {
-      statsFile_.close();
-    }
     stop();
   } catch (const std::exception&) {
   }
