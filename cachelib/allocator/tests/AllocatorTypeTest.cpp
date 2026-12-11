@@ -24,6 +24,14 @@ namespace tests {
 
 TYPED_TEST_CASE(BaseAllocatorTest, AllocatorTypes);
 
+TYPED_TEST(BaseAllocatorTest, AllocateLatencySamplingSameIntervals) {
+  this->testAllocateLatencySampling(2, 2);
+}
+
+TYPED_TEST(BaseAllocatorTest, AllocateLatencySamplingDifferentIntervals) {
+  this->testAllocateLatencySampling(8, 2);
+}
+
 // test all the error scenarios with respect to allocating a new key.
 TYPED_TEST(BaseAllocatorTest, AllocateAccessible) {
   this->testAllocateAccessible();

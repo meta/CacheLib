@@ -442,6 +442,11 @@ class CacheAllocatorConfig {
   // is persisted, so changing it forces a cold start on the next attach.
   CacheAllocatorConfig& setMMContainerShards(uint32_t shards);
 
+  // Time one in every `interval` allocations per allocator and thread.
+  // Timing costs two clock reads per sampled allocation; 1 (the default)
+  // times every allocation.
+  CacheAllocatorConfig& setAllocateLatencySampleInterval(uint32_t interval);
+
   // skip promote children items in chained when parent fail to promote
   bool isSkipPromoteChildrenWhenParentFailed() const noexcept {
     return skipPromoteChildrenWhenParentFailed;
@@ -833,6 +838,9 @@ class CacheAllocatorConfig {
   // See setMMContainerShards().
   static constexpr uint32_t kMaxMMContainerShards{64};
   uint32_t mmContainerShards{1};
+
+  // See setAllocateLatencySampleInterval(). 0 is treated as 1.
+  uint32_t allocateLatencySampleInterval{1};
 
   // If true, aggregate pool stats into a single stat before exporting
   bool aggregatePoolStats{false};
@@ -1424,6 +1432,13 @@ template <typename T>
 CacheAllocatorConfig<T>& CacheAllocatorConfig<T>::setMMContainerShards(
     uint32_t shards) {
   mmContainerShards = shards;
+  return *this;
+}
+
+template <typename T>
+CacheAllocatorConfig<T>&
+CacheAllocatorConfig<T>::setAllocateLatencySampleInterval(uint32_t interval) {
+  allocateLatencySampleInterval = interval;
   return *this;
 }
 

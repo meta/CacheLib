@@ -166,6 +166,25 @@ class BaseAllocatorTest : public AllocatorTest<AllocatorT> {
     checkStats(a, mmConfig);
   }
 
+  void testAllocateLatencySampling(uint32_t intervalA, uint32_t intervalB) {
+    typename AllocatorT::Config config;
+    config.setCacheSize(2 * Slab::kSize);
+    config.setAllocateLatencySampleInterval(intervalA);
+    auto a = std::make_unique<AllocatorT>(config);
+    config.setAllocateLatencySampleInterval(intervalB);
+    auto b = std::make_unique<AllocatorT>(config);
+
+    constexpr uint32_t attempts = 16;
+    uint32_t samplesA = 0;
+    uint32_t samplesB = 0;
+    for (uint32_t i = 0; i < attempts; ++i) {
+      samplesA += a->sampleAllocateLatency();
+      samplesB += b->sampleAllocateLatency();
+    }
+    EXPECT_EQ(attempts / intervalA, samplesA);
+    EXPECT_EQ(attempts / intervalB, samplesB);
+  }
+
   // test all the error scenarios with respect to allocating a new key.
   void testAllocateAccessible() {
     // the eviction call back to keep track of the evicted keys.

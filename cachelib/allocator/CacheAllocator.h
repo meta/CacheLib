@@ -22,6 +22,7 @@
 #include <folly/Likely.h>
 #include <folly/Random.h>
 #include <folly/ScopeGuard.h>
+#include <folly/ThreadLocal.h>
 #include <folly/fibers/TimedMutex.h>
 #include <folly/json/DynamicConverter.h>
 #include <folly/logging/xlog.h>
@@ -1717,6 +1718,22 @@ class CacheAllocator : public CacheBase {
   // MM container stats summed over shards; the oldest tail wins.
   MMContainerStat getMMContainerStat(PoolId pid, ClassId cid) const noexcept;
 
+  // True for one allocation in every config_.allocateLatencySampleInterval on
+  // this allocator and the calling thread.
+  bool sampleAllocateLatency() const {
+    const uint32_t interval = config_.allocateLatencySampleInterval;
+    if (interval <= 1) {
+      return true;
+    }
+    auto& countdown = *allocateLatencyCountdown_;
+    if (countdown == 0) {
+      countdown = interval - 1;
+      return true;
+    }
+    --countdown;
+    return false;
+  }
+
   // Fragmentation bytes for a class; a read racing alloc/free on other
   // threads can transiently underflow the thread-local sum, so clamp to 0.
   uint64_t fragmentationSizeStat(PoolId pid, ClassId cid) const {
@@ -2864,6 +2881,10 @@ class CacheAllocator : public CacheBase {
   mutable util::FastStats<int64_t> handleCount_{};
 
   mutable detail::Stats stats_{};
+  struct AllocateLatencyCountdownTag {};
+  folly::ThreadLocal<uint32_t, AllocateLatencyCountdownTag>
+      allocateLatencyCountdown_;
+
   // allocator's items reaper to evict expired items in bg checking
   std::unique_ptr<Reaper<CacheT>> reaper_;
 
@@ -3345,7 +3366,9 @@ CacheAllocator<CacheTrait>::allocateInternal(PoolId pid,
                                              uint32_t creationTime,
                                              uint32_t expiryTime,
                                              bool fromBgThread) {
-  util::LatencyTracker tracker{stats().allocateLatency_};
+  util::LatencyTracker tracker =
+      sampleAllocateLatency() ? util::LatencyTracker{stats().allocateLatency_}
+                              : util::LatencyTracker{};
 
   SCOPE_FAIL { stats_.invalidAllocs.inc(); };
 
@@ -3446,7 +3469,9 @@ template <typename CacheTrait>
 typename CacheAllocator<CacheTrait>::WriteHandle
 CacheAllocator<CacheTrait>::allocateChainedItemInternal(const Item& parent,
                                                         uint32_t size) {
-  util::LatencyTracker tracker{stats().allocateLatency_};
+  util::LatencyTracker tracker =
+      sampleAllocateLatency() ? util::LatencyTracker{stats().allocateLatency_}
+                              : util::LatencyTracker{};
 
   SCOPE_FAIL { stats_.invalidAllocs.inc(); };
 
