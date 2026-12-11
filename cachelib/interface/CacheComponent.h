@@ -59,6 +59,14 @@ class CacheComponent {
   virtual const std::string& getName() const noexcept = 0;
 
   /**
+   * Whether this component supports exclusive transfers between cache tiers.
+   * Requires external, independently pinnable read handles, retained insertion
+   * of the exact allocation, identity-checked removal, and eviction admission
+   * coordinated atomically with making the source unfindable.
+   */
+  virtual bool supportsExclusiveTransfers() const noexcept { return false; }
+
+  /**
    * Allocate space for a new item. Returns an AllocatedDescriptor that can be
    * used to access the allocated memory.
    *
@@ -202,6 +210,9 @@ class CacheComponent {
       : evictionCallbacks_(std::make_shared<EvictionCallbacks>(
             EvictionCallbacks{std::move(evictionCallback),
                               std::move(evictionAdmissionCallback)})) {}
+
+  CacheComponent(CacheComponent&&) noexcept = default;
+  CacheComponent& operator=(CacheComponent&&) noexcept = default;
 
   /**
    * Report a live capacity eviction to the observer. Expired items are not

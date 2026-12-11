@@ -189,6 +189,37 @@ CO_TEST(CacheConfigurationTest, IteratorLeavesItemsInTheirOriginalTiers) {
   EXPECT_OK(cache.shutdown());
 }
 
+TEST(CacheConfigurationTest, RejectsUnsupportedExclusiveTransferComponents) {
+  for (bool flashIngress : {false, true}) {
+    RAMCacheFactory ramFactory;
+    FlashCacheFactory flashFactory;
+    auto ram = ramFactory.create();
+    auto flash = flashFactory.create();
+    ASSERT_NE(ram, nullptr);
+    ASSERT_NE(flash, nullptr);
+    EXPECT_TRUE(ram->supportsExclusiveTransfers());
+    EXPECT_FALSE(flash->supportsExclusiveTransfers());
+    std::vector<std::unique_ptr<CacheComponent>> components;
+    if (flashIngress) {
+      components.push_back(std::move(flash));
+      components.push_back(std::move(ram));
+    } else {
+      components.push_back(std::move(ram));
+      components.push_back(std::move(flash));
+    }
+    EXPECT_THROW((void)Cache(std::move(components)), std::invalid_argument);
+  }
+}
+
+TEST(CacheConfigurationTest, AcceptsSingleComponentWithoutExclusiveTransfers) {
+  FlashCacheFactory factory;
+  std::vector<std::unique_ptr<CacheComponent>> components;
+  components.push_back(factory.create());
+  ASSERT_NE(components.front(), nullptr);
+  Cache cache(std::move(components));
+  EXPECT_OK(cache.shutdown());
+}
+
 template <typename FactoryType>
 class CacheTest : public ::testing::Test {
  protected:

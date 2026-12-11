@@ -44,6 +44,11 @@ class EvictionForwarder;
  * throughout the process lifetime. Cache must outlive all outstanding
  * operations, generators, and handles.
  *
+ * Single-component asynchronous mutations inherit the caller's cancellation
+ * token. Cancellation does not undo mutations already applied by the component.
+ * Multi-tier mutation steps run without caller cancellation while coordinated
+ * under the key guard.
+ *
  * Key arguments are non-owning views. Their backing storage must remain alive
  * until the returned Task completes. For example:
  *
@@ -202,6 +207,10 @@ class Cache {
 
  private:
   using FindResult = InFlightTransfers::LookupResult;
+  bool isInIngress(const Handle& handle) const noexcept;
+  // Removes key from components_[first..], continuing past failures. Returns
+  // whether any component removed it, or the first error.
+  folly::coro::Task<Result<bool>> removeFromComponents(Key key, size_t first);
   folly::coro::Task<FindResult> findIngress(Key key);
   folly::coro::Task<InFlightTransfers::LookupOutcome> runLookup(
       Key key, const InFlightTransfers::LookupScan& scan);

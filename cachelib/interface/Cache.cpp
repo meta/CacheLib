@@ -16,8 +16,10 @@
 
 #include "cachelib/interface/Cache.h"
 
+#include <folly/coro/WithCancellation.h>
 #include <folly/logging/xlog.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -51,6 +53,12 @@ Cache::Cache(std::vector<std::unique_ptr<CacheComponent>> components,
     throw std::invalid_argument("Cache requires a non-null connector");
   }
   if (components_.size() > 1) {
+    for (const auto& component : components_) {
+      if (!component->supportsExclusiveTransfers()) {
+        throw std::invalid_argument(
+            "composed components must support exclusive retained transfers");
+      }
+    }
     executor_.emplace();
     for (size_t i = 0; i + 1 < components_.size(); ++i) {
       forwarders_.push_back(std::make_unique<EvictionForwarder>(
@@ -78,17 +86,77 @@ folly::coro::Task<Result<AllocatedHandle>> Cache::allocate(
   });
 }
 
+bool Cache::isInIngress(const Handle& handle) const noexcept {
+  return handle && &handle.cache_ == components_.front().get();
+}
+
 folly::coro::Task<UnitResult> Cache::insert(AllocatedHandle&& handle) {
-  auto inserted = co_await components_.front()->insert(std::move(handle));
-  if (inserted.hasError()) {
-    co_return folly::makeUnexpected(std::move(inserted).error());
+  if (!isInIngress(handle)) {
+    co_return makeError(Error::Code::INVALID_ARGUMENTS,
+                        "handle does not belong to Cache ingress");
   }
-  co_return folly::unit;
+  auto& ingress = *components_.front();
+  if (components_.size() == 1) {
+    auto inserted = co_await ingress.insert(std::move(handle));
+    co_return std::move(inserted).then([](auto) { return folly::unit; });
+  }
+  auto guard = co_await inFlight_.lockForOperation(
+      handle->getKey(), InFlightTransfers::TransferPolicy::Wait);
+  for (size_t i = 1; i < components_.size(); ++i) {
+    auto found = co_await folly::coro::co_withCancellation(
+        folly::CancellationToken{}, components_[i]->find(handle->getKey()));
+    if (found.hasError()) {
+      co_return folly::makeUnexpected(std::move(found).error());
+    }
+    if (found->has_value()) {
+      co_return makeError(Error::Code::ALREADY_INSERTED,
+                          "key exists in a lower component");
+    }
+  }
+  auto inserted = co_await folly::coro::co_withCancellation(
+      folly::CancellationToken{}, ingress.insert(std::move(handle)));
+  co_return std::move(inserted).then([](auto) { return folly::unit; });
+}
+
+folly::coro::Task<Result<bool>> Cache::removeFromComponents(Key key,
+                                                            size_t first) {
+  bool anyRemoved = false;
+  std::optional<Error> error;
+  for (size_t i = first; i < components_.size(); ++i) {
+    auto removed = co_await folly::coro::co_withCancellation(
+        folly::CancellationToken{}, components_[i]->remove(key));
+    if (removed.hasError()) {
+      if (!error) {
+        error.emplace(std::move(removed).error());
+      }
+    } else {
+      anyRemoved |= removed.value();
+    }
+  }
+  if (error) {
+    co_return folly::makeUnexpected(std::move(*error));
+  }
+  co_return anyRemoved;
 }
 
 folly::coro::Task<Result<std::optional<AllocatedHandle>>>
 Cache::insertOrReplace(AllocatedHandle&& handle) {
-  return components_.front()->insertOrReplace(std::move(handle));
+  if (!isInIngress(handle)) {
+    co_return makeError(Error::Code::INVALID_ARGUMENTS,
+                        "handle does not belong to Cache ingress");
+  }
+  if (components_.size() == 1) {
+    co_return co_await components_.front()->insertOrReplace(std::move(handle));
+  }
+  auto guard = co_await inFlight_.lockForOperation(
+      handle->getKey(), InFlightTransfers::TransferPolicy::CancelAndWait);
+  auto removed = co_await removeFromComponents(handle->getKey(), 1);
+  if (removed.hasError()) {
+    co_return folly::makeUnexpected(std::move(removed).error());
+  }
+  co_return co_await folly::coro::co_withCancellation(
+      folly::CancellationToken{},
+      components_.front()->insertOrReplace(std::move(handle)));
 }
 
 folly::coro::Task<Result<bool>> Cache::exists(Key key) {
@@ -250,14 +318,40 @@ folly::coro::Task<InFlightTransfers::LookupOutcome> Cache::promote(
 
 folly::coro::Task<Result<std::optional<WriteHandle>>> Cache::findToWrite(
     Key key) {
-  auto result = co_await components_.front()->findToWrite(key);
-  if (result.hasError()) {
-    co_return folly::makeUnexpected(std::move(result).error());
+  for (;;) {
+    std::optional<ReadHandle> pinned;
+    InFlightTransfers::KeyOperationGuard guard;
+    if (components_.size() > 1) {
+      auto found = co_await find(key);
+      if (found.hasError()) {
+        co_return folly::makeUnexpected(std::move(found).error());
+      }
+      if (!found->has_value()) {
+        co_return std::nullopt;
+      }
+      pinned.emplace(std::move(found).value().value());
+      // A replacement may already be on its way to a lower tier.
+      guard = co_await inFlight_.lockForOperation(
+          key, InFlightTransfers::TransferPolicy::Wait);
+    }
+    auto operation = components_.front()->findToWrite(key);
+    auto result =
+        co_await (components_.size() == 1
+                      ? std::move(operation)
+                      : folly::coro::co_withCancellation(
+                            folly::CancellationToken{}, std::move(operation)));
+    if (result.hasError()) {
+      co_return folly::makeUnexpected(std::move(result).error());
+    }
+    if (result->has_value()) {
+      co_return std::move(result).value().value().release();
+    }
+    if (components_.size() == 1) {
+      co_return std::nullopt;
+    }
+    // The pinned allocation may have been replaced and its successor evicted.
+    // Drop the guard before re-entering lookup and promoting the current item.
   }
-  if (!result->has_value()) {
-    co_return std::nullopt;
-  }
-  co_return std::move(result).value().value().release();
 }
 
 folly::coro::AsyncGenerator<ReadHandle> Cache::iterator() {
@@ -270,11 +364,43 @@ folly::coro::AsyncGenerator<ReadHandle> Cache::iterator() {
 }
 
 folly::coro::Task<Result<bool>> Cache::remove(Key key) {
-  return components_.front()->remove(key);
+  if (components_.size() == 1) {
+    co_return co_await components_.front()->remove(key);
+  }
+  auto guard = co_await inFlight_.lockForOperation(
+      key, InFlightTransfers::TransferPolicy::CancelAndWait,
+      InFlightTransfers::MutationKind::Remove);
+  co_return co_await removeFromComponents(key, 0);
 }
 
 folly::coro::Task<Result<bool>> Cache::remove(ReadHandle&& handle) {
-  return components_.front()->remove(std::move(handle));
+  if (!handle || std::none_of(components_.begin(), components_.end(),
+                              [&handle](const auto& component) {
+                                return component.get() == &handle.cache_;
+                              })) {
+    co_return makeError(Error::Code::INVALID_ARGUMENTS,
+                        "handle does not belong to this Cache");
+  }
+  auto& component = handle.cache_;
+  if (components_.size() == 1) {
+    co_return co_await component.remove(std::move(handle));
+  }
+  const auto key = handle->getKey().str();
+  auto guard = co_await inFlight_.lockForOperation(
+      key, InFlightTransfers::TransferPolicy::Wait);
+  auto removed = co_await folly::coro::co_withCancellation(
+      folly::CancellationToken{}, component.remove(std::move(handle)));
+  if (removed.hasError() || !removed.value()) {
+    co_return removed;
+  }
+  guard.invalidateLookup();
+  if (&component == components_.front().get()) {
+    auto cleanedUp = co_await removeFromComponents(key, 1);
+    if (cleanedUp.hasError()) {
+      co_return folly::makeUnexpected(std::move(cleanedUp).error());
+    }
+  }
+  co_return true;
 }
 
 UnitResult Cache::shutdown() {

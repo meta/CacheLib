@@ -69,6 +69,7 @@ if (BUILD_TESTS)
   # GCC ICE in gimplify_var_or_parm_decl with coroutine test macros
   if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     add_source_test (tests/CacheTest.cpp)
+    add_source_test (tests/CacheLookupTest.cpp)
     add_source_test (tests/EvictionForwarderTest.cpp)
     add_source_test (tests/InterfaceTest.cpp)
     add_source_test (tests/DescriptorTest.cpp)

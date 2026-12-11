@@ -112,6 +112,7 @@ class Handle {
   FOLLY_ALWAYS_INLINE void release() noexcept { item_ = nullptr; }
 
   friend class CacheComponent;
+  friend class Cache;
 };
 
 /**
