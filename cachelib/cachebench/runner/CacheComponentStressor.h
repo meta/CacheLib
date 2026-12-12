@@ -61,7 +61,7 @@ class CacheComponentStressor : public CacheStressorBase {
   // Execute a single cache operation
   folly::coro::Task<OpResultType> executeOperation(ThroughputStats& stats,
                                                    const Request& req,
-                                                   std::mt19937_64& gen);
+                                                   OpType op);
 
   // Set operation implementation
   folly::coro::Task<OpResultType> setKey(

@@ -43,6 +43,7 @@ add_library (cachelib_cachebench
   ./util/Config.cpp
   ./util/MemoryMonitorScript.cpp
   ./util/NandWrites.cpp
+  ./util/OpLatency.cpp
   ./util/Sleep.cpp
   ./workload/BlockChunkCache.cpp
   ./workload/BlockChunkReplayGenerator.cpp
@@ -63,6 +64,7 @@ target_link_libraries(cachelib_cachebench
     gflags
   PRIVATE
     Boost::boost
+    fmt::fmt
 )
 
 if ((CMAKE_SYSTEM_NAME STREQUAL Linux) AND
@@ -120,7 +122,9 @@ if (BUILD_TESTS)
   add_source_test (consistency/tests/ValueTrackerTest.cpp)
   add_source_test (util/tests/MemoryMonitorScriptTest.cpp)
   add_source_test (util/tests/NandWritesTest.cpp)
+  add_source_test (util/tests/OpLatencyTest.cpp)
   add_source_test (cache/tests/TimeStampTickerTest.cpp)
+  add_source_test (runner/tests/OpLatencyStressorTest.cpp)
   add_source_test (runner/tests/SyncKVStressorTest.cpp)
 
   # Verify that cachebench can run a sample workload

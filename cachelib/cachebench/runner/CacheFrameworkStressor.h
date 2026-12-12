@@ -61,7 +61,8 @@ class CacheFrameworkStressor : public CacheStressorBase {
                                           OpLatencyRecorder* latency);
 
   folly::coro::Task<OpResultType> executeOperation(WorkerStats& stats,
-                                                   const Request& req);
+                                                   const Request& req,
+                                                   OpType op);
 
   folly::coro::Task<OpResultType> setKey(WorkerStats& stats,
                                          std::string_view key,

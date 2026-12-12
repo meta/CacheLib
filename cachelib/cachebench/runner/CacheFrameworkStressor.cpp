@@ -282,7 +282,7 @@ folly::coro::Task<void> CacheFrameworkStressor::stressCoroutine(
         const auto opStart = sampled ? std::chrono::steady_clock::now()
                                      : std::chrono::steady_clock::time_point{};
 
-        auto result = co_await executeOperation(stats, req);
+        auto result = co_await executeOperation(stats, req, op);
         if (sampled) {
           latency->record(op, std::chrono::steady_clock::now() - opStart);
         }
@@ -307,8 +307,7 @@ folly::coro::Task<void> CacheFrameworkStressor::stressCoroutine(
 }
 
 folly::coro::Task<OpResultType> CacheFrameworkStressor::executeOperation(
-    WorkerStats& stats, const Request& req) {
-  const auto op = req.getOp();
+    WorkerStats& stats, const Request& req, OpType op) {
   // The request stays valid until this worker asks the generator for its next
   // request, and the worker resumes only on its own thread, so views into the
   // request remain valid across suspension.

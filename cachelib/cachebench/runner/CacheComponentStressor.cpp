@@ -108,12 +108,14 @@ folly::coro::Task<void> CacheComponentStressor::stressCoroutine(
       // Save requestId before co_await: req is a reference to a thread-local
       // that can be overwritten if the coroutine migrates threads.
       auto requestId = req.requestId;
+      // The synthetic generator can update a shared request's operation.
+      // Use the same snapshot for dispatch and latency attribution.
       const auto op = req.getOp();
       const bool sampled = latency != nullptr && latency->shouldSample();
       const auto opStart = sampled ? std::chrono::steady_clock::now()
                                    : std::chrono::steady_clock::time_point{};
 
-      OpResultType result = co_await executeOperation(stats, req, gen);
+      OpResultType result = co_await executeOperation(stats, req, op);
       if (sampled) {
         latency->record(op, std::chrono::steady_clock::now() - opStart);
       }
@@ -131,8 +133,7 @@ folly::coro::Task<void> CacheComponentStressor::stressCoroutine(
 }
 
 folly::coro::Task<OpResultType> CacheComponentStressor::executeOperation(
-    ThroughputStats& stats, const Request& req, std::mt19937_64& gen) {
-  OpType op = req.getOp();
+    ThroughputStats& stats, const Request& req, OpType op) {
   // Extract all fields from req before any co_await. The req reference points
   // to a thread-local that can be overwritten after coroutine thread migration.
   std::string ownedKey(req.key);
