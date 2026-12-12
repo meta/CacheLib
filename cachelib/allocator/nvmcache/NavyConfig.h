@@ -521,6 +521,11 @@ class BlockCacheConfig {
     return *this;
   }
 
+  BlockCacheConfig& setAllocAlignSize(uint32_t allocAlignSize) noexcept {
+    allocAlignSize_ = allocAlignSize;
+    return *this;
+  }
+
   BlockCacheConfig& setLegacyEventTracker(
       LegacyEventTracker& legacyEventTracker) {
     legacyEventTracker_ =
@@ -653,6 +658,8 @@ class BlockCacheConfig {
 
   uint32_t getRegionSize() const { return regionSize_; }
 
+  uint32_t getAllocAlignSize() const { return allocAlignSize_; }
+
   bool getDataChecksum() const { return dataChecksum_; }
 
   bool getChecksumOffload() const { return checksumOffload_; }
@@ -710,6 +717,9 @@ class BlockCacheConfig {
   // Size for a region for Navy BlockCache (must be multiple of
   // blockSize_).
   uint32_t regionSize_{16 * 1024 * 1024};
+  // Optional override for entry allocation alignment in bytes. 0 derives
+  // alignment from total device size.
+  uint32_t allocAlignSize_{0};
   // Whether enabling data checksum for Navy BlockCache.
   bool dataChecksum_{true};
   // DSA checksum offload settings. See setCopyAndChecksumDsaOffload().

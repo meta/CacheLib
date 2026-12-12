@@ -311,6 +311,8 @@ std::map<std::string, std::string> EnginesConfig::serialize() const {
       blockCache().isLruEnabled() ? "true" : "false";
   configMap["navyConfig::blockCacheRegionSize"] =
       folly::to<std::string>(blockCache().getRegionSize());
+  configMap["navyConfig::blockCacheAllocAlignSize"] =
+      folly::to<std::string>(blockCache().getAllocAlignSize());
   configMap["navyConfig::blockCacheCleanRegions"] =
       folly::to<std::string>(blockCache().getCleanRegions());
   configMap["navyConfig::blockCacheCleanRegionThreads"] =

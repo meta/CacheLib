@@ -201,6 +201,7 @@ uint64_t setupBlockCache(const navy::BlockCacheConfig& blockCacheConfig,
 
   auto blockCache = cachelib::navy::createBlockCacheProto();
   blockCache->setLayout(blockCacheOffset, blockCacheSize, regionSize);
+  blockCache->setAllocAlignSize(blockCacheConfig.getAllocAlignSize());
   blockCache->setChecksum(blockCacheConfig.getDataChecksum());
   blockCache->setChecksumType(checksumType);
   blockCache->setChecksumOffload(

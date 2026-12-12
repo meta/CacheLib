@@ -55,6 +55,10 @@ class BlockCacheProtoImpl final : public BlockCacheProto {
     config_.regionSize = regionSize;
   }
 
+  void setAllocAlignSize(uint32_t allocAlignSize) override {
+    config_.allocAlignSize = allocAlignSize;
+  }
+
   void setChecksum(bool enable) override { config_.checksum = enable; }
 
   void setChecksumType(ChecksumType checksumType) override {

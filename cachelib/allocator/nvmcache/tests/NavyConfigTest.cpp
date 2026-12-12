@@ -209,6 +209,7 @@ TEST(NavyConfigTest, Serialization) {
 
   expectedConfigMap["navyConfig::blockCacheLru"] = "false";
   expectedConfigMap["navyConfig::blockCacheRegionSize"] = "16777216";
+  expectedConfigMap["navyConfig::blockCacheAllocAlignSize"] = "0";
   expectedConfigMap["navyConfig::blockCacheCleanRegions"] = "4";
   expectedConfigMap["navyConfig::blockCacheCleanRegionThreads"] = "1";
   expectedConfigMap["navyConfig::blockCacheReinsertionHitsThreshold"] = "111";

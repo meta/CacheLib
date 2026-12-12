@@ -47,6 +47,10 @@ class BlockCacheProto {
                          uint64_t size,
                          uint32_t regionSize) = 0;
 
+  // (Optional) Override entry allocation alignment in bytes. 0 derives
+  // alignment from total device size.
+  virtual void setAllocAlignSize(uint32_t allocAlignSize) = 0;
+
   // Enable data checksumming (default: disabled)
   virtual void setChecksum(bool enable) = 0;
 

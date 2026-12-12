@@ -3305,4 +3305,156 @@ TEST(BlockCache, LookupIndexEntryReturnsNotFoundAfterRemove) {
   EXPECT_EQ(Status::NotFound, result.error());
 }
 
+namespace {
+// Reports an arbitrarily large device size while backing only the first
+// @backingSize bytes in memory.
+class LargeFakeDevice final : public Device {
+ public:
+  LargeFakeDevice(uint64_t reportedSize,
+                  uint64_t backingSize,
+                  uint32_t ioAlignSize)
+      : Device(reportedSize, nullptr, ioAlignSize, 0, 0),
+        backing_(createMemoryDevice(backingSize, nullptr, ioAlignSize)) {}
+
+  int allocatePlacementHandle() override { return -1; }
+
+ protected:
+  bool writeImpl(uint64_t offset,
+                 uint32_t size,
+                 const void* value,
+                 int placeHandle) override {
+    return backing_->write(
+        offset,
+        BufferView{size, reinterpret_cast<const uint8_t*>(value)},
+        placeHandle);
+  }
+  bool readImpl(uint64_t offset, uint32_t size, void* value) override {
+    return backing_->read(offset, size, value);
+  }
+  void flushImpl() override { backing_->flush(); }
+
+ private:
+  std::unique_ptr<Device> backing_;
+};
+} // namespace
+
+TEST(BlockCache, AllocAlignSizeOverrideOnLargeDevice) {
+  constexpr uint64_t kThreeTiB = 3ULL << 40;
+
+  auto runWithAlign = [&](uint32_t alignOverride) {
+    LargeFakeDevice largeDev{kThreeTiB, kDeviceSize, 4096};
+
+    std::vector<uint32_t> hits(4);
+    auto policy = std::make_unique<NiceMock<MockPolicy>>(&hits);
+    auto ex = makeJobScheduler();
+    auto config = makeConfig(std::move(policy), largeDev);
+    config.cacheSize = kDeviceSize;
+    config.allocAlignSize = alignOverride;
+    auto engine = makeEngine(std::move(config));
+    auto* bc = dynamic_cast<BlockCache*>(engine.get());
+    EXPECT_NE(nullptr, bc);
+    const uint32_t actualAlign = bc->getAllocAlignSize();
+
+    auto driver = makeDriver(std::move(engine), std::move(ex));
+    BufferGen bg;
+    CacheEntry e{bg.gen(16), bg.gen(100)};
+    EXPECT_EQ(Status::Ok, driver->insert(e.key(), e.value()));
+    driver->flush();
+
+    Buffer out;
+    uint32_t lat = 0;
+    EXPECT_EQ(Status::Ok, driver->lookup(e.key(), out, lat));
+    EXPECT_EQ(e.value(), out.view());
+
+    double serializedWritten = 0;
+    double paddingWritten = 0;
+    driver->getCounters({[&](folly::StringPiece name, double val,
+                             util::CounterVisitor::CounterType) {
+      if (name == "navy_bc_serialized_written") {
+        serializedWritten = val;
+      } else if (name == "navy_bc_alignment_padding_written") {
+        paddingWritten = val;
+      }
+    }});
+    return std::tuple{actualAlign, serializedWritten, paddingWritten};
+  };
+
+  auto [defaultAlign, defaultSer, defaultPad] = runWithAlign(0);
+  EXPECT_EQ(1024u, defaultAlign);
+  EXPECT_EQ(1024.0, defaultSer);
+
+  auto [overrideAlign, overrideSer, overridePad] = runWithAlign(512);
+  EXPECT_EQ(512u, overrideAlign);
+  EXPECT_EQ(512.0, overrideSer);
+  EXPECT_EQ(defaultPad - 512.0, overridePad);
+}
+
+TEST(BlockCache, AllocAlignSizeValidation) {
+  auto device = createMemoryDevice(kDeviceSize, nullptr /* encryption */);
+
+  // Below kMinAllocAlignSize (512).
+  {
+    std::vector<uint32_t> hits(4);
+    auto config =
+        makeConfig(std::make_unique<NiceMock<MockPolicy>>(&hits), *device);
+    config.allocAlignSize = 256;
+    EXPECT_THROW(BlockCache(std::move(config)), std::invalid_argument);
+  }
+
+  // Non-power-of-two.
+  {
+    std::vector<uint32_t> hits(4);
+    auto config =
+        makeConfig(std::make_unique<NiceMock<MockPolicy>>(&hits), *device);
+    config.allocAlignSize = 768;
+    EXPECT_THROW(BlockCache(std::move(config)), std::invalid_argument);
+  }
+
+  // Arena larger than 512 * 2^32 (2 TiB) cannot be addressed with 512 B align.
+  {
+    constexpr uint64_t kThreeTiB = 3ULL << 40;
+    LargeFakeDevice largeDev{kThreeTiB, kDeviceSize, 4096};
+    std::vector<uint32_t> hits(4);
+    auto config =
+        makeConfig(std::make_unique<NiceMock<MockPolicy>>(&hits), largeDev);
+    config.regionSize = 16 * 1024 * 1024;
+    config.cacheSize = kThreeTiB;
+    config.allocAlignSize = 512;
+    EXPECT_THROW(BlockCache(std::move(config)), std::invalid_argument);
+  }
+}
+
+TEST(BlockCache, AllocAlignSizeRecoveryMismatch) {
+  const uint32_t ioAlignSize = 4096;
+  const size_t metadataSize = 3 * 1024 * 1024;
+  const auto deviceSize = metadataSize + kDeviceSize;
+  auto device =
+      createMemoryDevice(deviceSize, nullptr /* encryption */, ioAlignSize);
+
+  {
+    std::vector<uint32_t> hits(4);
+    auto config =
+        makeConfig(std::make_unique<NiceMock<MockPolicy>>(&hits), *device);
+    config.allocAlignSize = 1024;
+    auto bc = std::make_unique<BlockCache>(std::move(config));
+    EXPECT_EQ(1024u, bc->getAllocAlignSize());
+
+    auto rw = createMetadataRecordWriter(*device, metadataSize);
+    bc->persist(*rw);
+  }
+
+  // Recovering with a different allocAlignSize must fail recovery.
+  {
+    std::vector<uint32_t> hits(4);
+    auto config =
+        makeConfig(std::make_unique<NiceMock<MockPolicy>>(&hits), *device);
+    config.allocAlignSize = 512;
+    auto bc = std::make_unique<BlockCache>(std::move(config));
+    EXPECT_EQ(512u, bc->getAllocAlignSize());
+
+    auto rr = createMetadataRecordReader(*device, metadataSize);
+    EXPECT_FALSE(bc->recover(*rr));
+  }
+}
+
 } // namespace facebook::cachelib::navy::tests

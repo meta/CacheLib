@@ -77,6 +77,9 @@ class BlockCache final : public Engine {
     // Base offset and size (in bytes) of cache on the device
     uint64_t cacheBaseOffset{};
     uint64_t cacheSize{};
+    // Optional override for entry allocation alignment in bytes. 0 derives
+    // alignment from total device size.
+    uint32_t allocAlignSize{0};
     // Eviction policy
     std::unique_ptr<EvictionPolicy> evictionPolicy;
     BlockCacheReinsertionConfig reinsertionConfig{};
@@ -509,7 +512,7 @@ class BlockCache final : public Engine {
   // The alloc alignment indicates the granularity of read/write. This
   // granuality is less than the device io alignment size because we buffer
   // writes in memory until we fill up a region.
-  uint32_t calcAllocAlignSize() const;
+  uint32_t calcAllocAlignSize(uint32_t configuredAllocAlignSize) const;
 
   // Size hint is computed by aligning size up to kMinAllocAlignSize,
   // and then divide by it. It is loosely compressing the size as

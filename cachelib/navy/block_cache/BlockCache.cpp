@@ -125,8 +125,8 @@ BlockCache::Config& BlockCache::Config::validate() {
 }
 
 void BlockCache::validate(BlockCache::Config& config) const {
-  uint32_t allocAlignSize = calcAllocAlignSize();
-  if (!folly::isPowTwo(allocAlignSize)) {
+  uint32_t allocAlignSize = calcAllocAlignSize(config.allocAlignSize);
+  if (allocAlignSize < kMinAllocAlignSize || !folly::isPowTwo(allocAlignSize)) {
     throw std::invalid_argument("invalid block size");
   }
   if (config.regionSize % allocAlignSize != 0) {
@@ -140,7 +140,11 @@ void BlockCache::validate(BlockCache::Config& config) const {
   }
 }
 
-uint32_t BlockCache::calcAllocAlignSize() const {
+uint32_t BlockCache::calcAllocAlignSize(
+    uint32_t configuredAllocAlignSize) const {
+  if (configuredAllocAlignSize > 0) {
+    return configuredAllocAlignSize;
+  }
   // Shift the total device size by <RelAddressWidth-in-bits>,
   // to determine the size of the alloc alignment the device can support
   auto shiftWidth =
@@ -243,7 +247,7 @@ BlockCache::BlockCache(Config&& config, ValidConfigTag)
                                       : config.checksumOffloadMinSize},
       checksumOffloadCacheControl_{config.checksumOffloadCacheControl},
       device_{*config.device},
-      allocAlignSize_{calcAllocAlignSize()},
+      allocAlignSize_{calcAllocAlignSize(config.allocAlignSize)},
       readBufferSize_{config.readBufferSize < kDefReadBufferSize
                           ? kDefReadBufferSize
                           : config.readBufferSize},
