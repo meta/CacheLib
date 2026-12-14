@@ -23,8 +23,9 @@
 namespace facebook::cachelib::interface {
 namespace detail {
 
-// Each field is independently atomic. Conservation checks require quiescent
-// work; a snapshot taken during activity can straddle several events.
+// Each field is counted per thread and summed when read. Conservation checks
+// require quiescent work; a snapshot taken during activity can straddle
+// several events.
 template <typename Counter>
 struct CompositionStatsImpl {
   Counter allocatedIngressHandles{0};
@@ -179,6 +180,6 @@ struct CompositionStatsImpl {
 // is drained. Discarded means its completion was destroyed without invocation,
 // for example because the source expired after admission.
 using CompositionStats = detail::CompositionStatsImpl<uint64_t>;
-using CompositionStatsCollector = detail::CompositionStatsImpl<AtomicCounter>;
+using CompositionStatsCollector = detail::CompositionStatsImpl<TLCounter>;
 
 } // namespace facebook::cachelib::interface
