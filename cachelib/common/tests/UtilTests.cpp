@@ -21,8 +21,11 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 
 #include "cachelib/common/FastStats.h"
@@ -161,6 +164,68 @@ TEST(Util, FastStatsDestructionOrder) {
   FastStats<TData> stats;
   /* Call to initialize the tld in this thread */
   stats.tlStats();
+}
+
+namespace {
+// A thread that is exiting destroys its instances one at a time. While it
+// destroys the instance that has pauseOnExit set, it signals exitStarted and
+// waits until the test sets releaseExit.
+struct ExitingThreadData {
+  static inline std::atomic<bool> exitStarted{false};
+  static inline std::atomic<bool> releaseExit{false};
+
+  bool pauseOnExit{false};
+
+  ExitingThreadData& operator+=(const ExitingThreadData& o) {
+    if (o.pauseOnExit) {
+      exitStarted = true;
+      releaseExit.wait(false);
+    }
+    return *this;
+  }
+};
+} // namespace
+
+// A FastStats destroyed while a thread is exiting must wait for that thread
+// to destroy its instance, which adds into the FastStats, before it is gone.
+TEST(Util, FastStatsDestroyedWhileThreadExits) {
+  ExitingThreadData::exitStarted = false;
+  ExitingThreadData::releaseExit = false;
+
+  FastStats<ExitingThreadData> first;
+  auto second = std::make_unique<FastStats<ExitingThreadData>>();
+  std::thread worker([&] {
+    first.tlStats().pauseOnExit = true;
+    std::ignore = second->tlStats();
+  });
+  while (!ExitingThreadData::exitStarted) {
+    std::this_thread::yield();
+  }
+
+  // The worker is paused while it exits and may still hold its instance of
+  // second. Destroying second must block until the worker is done.
+  std::atomic<bool> secondDestroyed{false};
+  std::thread destroyer([&] {
+    second.reset();
+    secondDestroyed = true;
+  });
+  /* sleep override */
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const bool destroyedWhileExiting = secondDestroyed;
+
+  if (destroyedWhileExiting) {
+    // The worker would add into the freed second once released. Leave it
+    // paused so the test never touches a destroyed object.
+    worker.detach();
+  } else {
+    ExitingThreadData::releaseExit = true;
+    ExitingThreadData::releaseExit.notify_all();
+    worker.join();
+  }
+  destroyer.join();
+
+  EXPECT_FALSE(destroyedWhileExiting);
+  EXPECT_TRUE(secondDestroyed);
 }
 
 TEST(Util, SysctlTests) {

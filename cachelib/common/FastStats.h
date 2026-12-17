@@ -114,11 +114,15 @@ class FastStats {
   // the global accumulated value of destroyed instances
   T parent_{};
 
-  // thread local instances
-  folly::ThreadLocal<detail::SafeStat<T>, FastStats> tlStats_;
-
-  // mutex protecting the accumulation into the parent_
+  // mutex protecting the accumulation into the parent_. Declared before
+  // tlStats_ so that it outlives the instances that ~ThreadLocal destroys.
   mutable std::mutex mutex_;
+
+  // thread local instances. Each one adds into *this when destroyed, so the
+  // ThreadLocal is strict: its destructor waits for threads that are exiting
+  // to finish destroying their instances before *this goes away.
+  folly::ThreadLocal<detail::SafeStat<T>, FastStats, folly::AccessModeStrict>
+      tlStats_;
 };
 
 } // namespace util
