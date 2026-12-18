@@ -738,6 +738,36 @@ TEST_F(SlabAllocatorTest, AdviseRelease) {
   ASSERT_TRUE(memRssAfter2 > memRssAfter);
 }
 
+TEST_F(SlabAllocatorTest, ReclaimSlabWriteFaultsPages) {
+  const size_t numSlabs = 4;
+  const size_t size = numSlabs * Slab::kSize;
+  auto memory = allocate(size);
+
+  SlabAllocator s(memory, size, getDefaultConfig());
+  pretendMadvise(&s);
+
+  auto* slab = s.makeNewSlab(0);
+  ASSERT_NE(slab, nullptr);
+
+  const size_t pageSize = util::getPageSize();
+  const size_t numPages = util::getNumPages(sizeof(Slab));
+  auto* mem = reinterpret_cast<uint8_t*>(slab->memoryAtOffset(0));
+
+  s.asanUnpoisonMemoryRegion(slab, Slab::kSize);
+  for (size_t i = 0; i < numPages; i++) {
+    mem[i * pageSize] = 0xab;
+  }
+  s.asanPoisonMemoryRegion(slab, Slab::kSize);
+
+  ASSERT_TRUE(s.adviseSlab(slab));
+  ASSERT_EQ(slab, s.reclaimSlab(0));
+
+  s.asanUnpoisonMemoryRegion(slab, Slab::kSize);
+  for (size_t i = 0; i < numPages; i++) {
+    ASSERT_EQ(mem[i * pageSize], 0);
+  }
+}
+
 void testAdvise(SlabAllocator& s,
                 const size_t numSlabs,
                 const size_t numAdviseSlabs,

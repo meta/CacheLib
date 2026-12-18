@@ -51,6 +51,11 @@ FOLLY_DISABLE_ADDRESS_SANITIZER void touchAddr(const uint8_t* addr) {
   volatile const uint8_t val = *addr; // NOLINT(facebook-hte-Volatile)
   (void)val;
 }
+
+FOLLY_DISABLE_ADDRESS_SANITIZER void writeTouchAddr(uint8_t* addr) {
+  // Use volatile so the compiler does not optimize away the write-fault store.
+  *static_cast<volatile uint8_t*>(addr) = 0; // NOLINT(facebook-hte-Volatile)
+}
 } // namespace
 
 void SlabAllocator::MappingDeleter::operator()(void* memory) const noexcept {
@@ -498,11 +503,11 @@ Slab* FOLLY_NULLABLE SlabAllocator::reclaimSlab(PoolId id) {
 
   const size_t numPages = util::getNumPages(sizeof(Slab));
   const size_t pageSize = util::getPageSize();
-  auto* mem = reinterpret_cast<const uint8_t* const>(slab->memoryAtOffset(0));
+  auto* mem = reinterpret_cast<uint8_t* const>(slab->memoryAtOffset(0));
   XDCHECK(util::isPageAlignedAddr(mem));
 
   for (size_t pageOffset = 0; pageOffset < numPages; pageOffset++) {
-    touchAddr(mem + pageOffset * pageSize);
+    writeTouchAddr(mem + pageOffset * pageSize);
   }
   memoryPoolSize_[id] += sizeof(Slab);
   // initialize the header for the slab.
