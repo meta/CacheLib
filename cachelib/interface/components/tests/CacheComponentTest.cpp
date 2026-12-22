@@ -674,7 +674,7 @@ TYPED_TEST(CacheComponentTest, MultiThreadedOperations) {
   // Make sure we have enough space to modify values in findToWrite
   constexpr size_t maxValueSize = 32;
 
-  auto workerTask = [&](int threadId) -> folly::coro::Task<void> {
+  auto workerTask = [&](int threadId) -> folly::coro::movable_task<void> {
     for (int i = 0; i < kOperationsPerThread; ++i) {
       const auto& key = sharedKeys[folly::Random::rand32() % sharedKeys.size()];
       const std::string value =

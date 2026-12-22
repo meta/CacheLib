@@ -55,16 +55,15 @@ class CacheComponentStressor : public CacheStressorBase {
   const CacheConfig& validate(const CacheConfig& config) const;
 
   // Main stress coroutine that runs operations
-  folly::coro::Task<void> stressCoroutine(ThroughputStats& stats,
-                                          OpLatencyRecorder* latency);
+  folly::coro::movable_task<void> stressCoroutine(ThroughputStats& stats,
+                                                  OpLatencyRecorder* latency);
 
   // Execute a single cache operation
-  folly::coro::Task<OpResultType> executeOperation(ThroughputStats& stats,
-                                                   const Request& req,
-                                                   OpType op);
+  folly::coro::movable_task<OpResultType> executeOperation(
+      ThroughputStats& stats, const Request& req, OpType op);
 
   // Set operation implementation
-  folly::coro::Task<OpResultType> setKey(
+  folly::coro::movable_task<OpResultType> setKey(
       ThroughputStats& stats,
       const std::string_view key,
       size_t size,
@@ -73,7 +72,7 @@ class CacheComponentStressor : public CacheStressorBase {
       const std::string& itemValue);
 
   // Update operation implementation
-  folly::coro::Task<OpResultType> updateKey(
+  folly::coro::movable_task<OpResultType> updateKey(
       ThroughputStats& stats,
       const std::string_view key,
       size_t size,
@@ -82,7 +81,7 @@ class CacheComponentStressor : public CacheStressorBase {
       const std::string& itemValue);
 
   // Get operation implementation
-  folly::coro::Task<OpResultType> getKey(
+  folly::coro::movable_task<OpResultType> getKey(
       ThroughputStats& stats,
       const std::string_view key,
       size_t size,
@@ -91,8 +90,8 @@ class CacheComponentStressor : public CacheStressorBase {
       const std::string& itemValue);
 
   // Delete operation implementation
-  folly::coro::Task<OpResultType> deleteKey(ThroughputStats& stats,
-                                            const std::string_view key);
+  folly::coro::movable_task<OpResultType> deleteKey(ThroughputStats& stats,
+                                                    const std::string_view key);
 
   // Populate an allocated item descriptor with data
   void populateItem(interface::AllocatedDescriptor& descriptor,

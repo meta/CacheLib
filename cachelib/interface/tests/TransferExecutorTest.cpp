@@ -58,7 +58,7 @@ class BlockingConnector final : public Connector {
   explicit BlockingConnector(size_t expectedConcurrentTransfers)
       : expectedConcurrentTransfers_(expectedConcurrentTransfers) {}
 
-  folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> transfer(
       ReadDescriptor source, AllocatedDescriptor destination) override {
     {
       std::unique_lock lock{mutex_};
@@ -99,7 +99,7 @@ class BlockingConnector final : public Connector {
 // callers release the operation on assertion failures before draining work.
 class TransferPause {
  public:
-  folly::coro::Task<void> wait() {
+  folly::coro::movable_task<void> wait() {
     const auto token = co_await folly::coro::co_current_cancellation_token;
     EXPECT_FALSE(token.canBeCancelled());
     started_.post();
@@ -123,7 +123,7 @@ class PausingConnector final : public Connector {
   explicit PausingConnector(TransferPause* pause = nullptr, bool fail = false)
       : pause_(pause), fail_(fail) {}
 
-  folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> transfer(
       ReadDescriptor source, AllocatedDescriptor destination) override {
     ++calls;
     if (pause_) {
@@ -146,7 +146,7 @@ class PausingConnector final : public Connector {
 
 class ThrowingConnector final : public Connector {
  public:
-  folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> transfer(
       ReadDescriptor, AllocatedDescriptor) override {
     co_await folly::coro::co_safe_point;
     throw std::runtime_error("connector failed");
@@ -164,7 +164,7 @@ class CascadingConnector final : public Connector {
         destination_(destination),
         childPause_(childPause) {}
 
-  folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> transfer(
       ReadDescriptor source, AllocatedDescriptor destination) override {
     if (source.key().str() == "parent") {
       auto child = transfers_.tryAcquireTransferToken("child");
@@ -203,7 +203,7 @@ class PausingCacheComponent final : public CacheComponent {
         failAllocation_(failAllocation),
         failInsertion_(failInsertion) {}
 
-  folly::coro::Task<Result<AllocatedDescriptor>> allocate(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> allocate(
       Key key,
       uint32_t size,
       uint32_t creationTime,
@@ -219,8 +219,8 @@ class PausingCacheComponent final : public CacheComponent {
     co_return result;
   }
 
-  folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
-      AllocatedHandle&& handle) override {
+  folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
+  insertOrReplace(AllocatedHandle&& handle) override {
     if (insertionPause_) {
       co_await insertionPause_->wait();
     }
@@ -233,25 +233,25 @@ class PausingCacheComponent final : public CacheComponent {
   const std::string& getName() const noexcept override {
     return component_.getName();
   }
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> insert(
       AllocatedHandle&& handle) override {
     return component_.insert(std::move(handle));
   }
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> find(
       Key key) override {
     return component_.find(key);
   }
-  folly::coro::Task<Result<std::optional<WriteDescriptor>>> findToWrite(
+  folly::coro::movable_task<Result<std::optional<WriteDescriptor>>> findToWrite(
       Key key) override {
     return component_.findToWrite(key);
   }
   folly::coro::AsyncGenerator<ReadDescriptor> iterator() override {
     return component_.iterator();
   }
-  folly::coro::Task<Result<bool>> remove(Key key) override {
+  folly::coro::movable_task<Result<bool>> remove(Key key) override {
     return component_.remove(key);
   }
-  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override {
+  folly::coro::movable_task<Result<bool>> remove(ReadHandle&& handle) override {
     return component_.remove(std::move(handle));
   }
   UnitResult shutdown() override { return component_.shutdown(); }
@@ -299,7 +299,7 @@ class TransferExecutorTest : public ::testing::Test {
         .CacheComponentWithStats::getStats();
   }
 
-  folly::coro::Task<void> cancelAndWaitForPausedTransfer(
+  folly::coro::movable_task<void> cancelAndWaitForPausedTransfer(
       TransferPause& pause, CacheComponent& destination, Connector& connector) {
     folly::ManualExecutor waiterExecutor;
     TransferExecutor executor;

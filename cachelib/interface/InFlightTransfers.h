@@ -118,7 +118,8 @@ class InFlightTransfers {
   using LookupResult = Result<std::optional<ReadHandle>>;
   using SharedLookupResult = std::shared_ptr<const LookupResult>;
 
-  using LookupFunction = folly::Function<folly::coro::Task<LookupResult>()>;
+  using LookupFunction =
+      folly::Function<folly::coro::movable_task<LookupResult>()>;
 
   // A snapshot for one attempt, not a registration or completion handle.
   // Do not retain a reference to it or a token it lends beyond the callback.
@@ -160,7 +161,8 @@ class InFlightTransfers {
   };
 
   using ValidatedLookupFunction =
-      folly::Function<folly::coro::Task<LookupOutcome>(const LookupScan&)>;
+      folly::Function<folly::coro::movable_task<LookupOutcome>(
+          const LookupScan&)>;
 
   explicit InFlightTransfers(std::shared_ptr<CompositionStatsCollector> stats =
                                  std::make_shared<CompositionStatsCollector>());
@@ -189,8 +191,8 @@ class InFlightTransfers {
   // This one-shot overload does not validate a tier scan. Use the validated
   // form for work that must coordinate with transfers and mutations. Calls
   // for a key must represent the same logical operation and validation mode.
-  folly::coro::Task<SharedLookupResult> coalesceLookup(Key key,
-                                                       LookupFunction lookup);
+  folly::coro::movable_task<SharedLookupResult> coalesceLookup(
+      Key key, LookupFunction lookup);
 
   // Like the one-shot overload, but waits for earlier operations before each
   // attempt and validates the outcome against the scan or borrowed promotion
@@ -200,7 +202,7 @@ class InFlightTransfers {
   // removal discards any promotion outcome or scan hit. A result independent
   // of a promotion can still report an error to the original callers, never
   // to a replacement lookup.
-  folly::coro::Task<SharedLookupResult> coalesceLookup(
+  folly::coro::movable_task<SharedLookupResult> coalesceLookup(
       Key key, ValidatedLookupFunction lookup);
 
   // Returns nullopt while a transfer is registered or a key operation guard is
@@ -225,17 +227,17 @@ class InFlightTransfers {
   // reserve the key or wait for later registrations. Do not await while holding
   // work that this tail depends on. Caller cancellation is ignored; the task
   // may outlive this registry.
-  folly::coro::Task<void> cancelAndWait(Key key);
+  folly::coro::movable_task<void> cancelAndWait(Key key);
 
   // Snapshots the current tail only if it is a transfer, without cancelling.
   // A queued guard hides earlier transfers and is not waited for. The task
   // does not reserve the key, ignores caller cancellation, and may outlive
   // this registry. Recheck cache state after waiting.
-  folly::coro::Task<void> waitForTransfer(Key key);
+  folly::coro::movable_task<void> waitForTransfer(Key key);
 
   // Also waits for a pending/held mutation, without cancelling it. Snapshot
   // immediately, then recheck tiers and the lookup version after completion.
-  folly::coro::Task<void> waitForOperation(Key key);
+  folly::coro::movable_task<void> waitForOperation(Key key);
 
   // When awaited, reserves the key and waits for its transfer and earlier
   // guards in registration order. New transfers stay blocked until release.
@@ -254,29 +256,29 @@ class InFlightTransfers {
   // Do not await while holding this key's guard or transfer token, or locks
   // needed by earlier work. Caller cancellation is ignored; the task and guard
   // may outlive the registry.
-  folly::coro::Task<KeyOperationGuard> lockForOperation(
+  folly::coro::movable_task<KeyOperationGuard> lockForOperation(
       Key key, TransferPolicy policy, MutationKind kind = MutationKind::Update);
 
  private:
   static std::shared_ptr<Entry> getOrCreateEntry(std::shared_ptr<State> state,
                                                  std::string key);
   std::shared_ptr<Registration> findRegistration(Key key) const;
-  static folly::coro::Task<void> waitForCompletion(
+  static folly::coro::movable_task<void> waitForCompletion(
       std::shared_ptr<Registration> node, bool lookupWait = false);
-  static folly::coro::Task<KeyOperationGuard> lockForOperationImpl(
+  static folly::coro::movable_task<KeyOperationGuard> lockForOperationImpl(
       std::shared_ptr<State> state,
       std::string key,
       TransferPolicy policy,
       MutationKind kind);
 
-  static folly::coro::Task<SharedLookupResult> runLookup(LookupOwner owner,
-                                                         LookupFunction lookup);
-  static folly::coro::Task<SharedLookupResult> runLookup(
+  static folly::coro::movable_task<SharedLookupResult> runLookup(
+      LookupOwner owner, LookupFunction lookup);
+  static folly::coro::movable_task<SharedLookupResult> runLookup(
       LookupOwner owner, ValidatedLookupFunction lookup);
   template <typename Function>
-  folly::coro::Task<SharedLookupResult> coalesceLookupImpl(Key key,
-                                                           Function& lookup);
-  static folly::coro::Task<SharedLookupResult> waitForLookup(
+  folly::coro::movable_task<SharedLookupResult> coalesceLookupImpl(
+      Key key, Function& lookup);
+  static folly::coro::movable_task<SharedLookupResult> waitForLookup(
       std::shared_ptr<GetCtx> context);
 
   std::shared_ptr<State> state_;

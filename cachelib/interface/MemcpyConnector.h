@@ -31,7 +31,7 @@ namespace facebook::cachelib::interface {
  */
 class MemcpyConnector final : public Connector {
  public:
-  folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> transfer(
       ReadDescriptor source, AllocatedDescriptor destination) override;
 };
 

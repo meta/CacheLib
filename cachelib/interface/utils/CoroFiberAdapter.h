@@ -86,7 +86,7 @@ class CoroFiberAdapter {
   template <typename FuncT,
             typename CleanupFuncT = detail::DefaultCleanupT,
             std::movable ReturnT = std::invoke_result_t<FuncT>>
-  folly::coro::Task<ReturnT> onWorkerThread(
+  folly::coro::movable_task<ReturnT> onWorkerThread(
       FuncT&& func, CleanupFuncT&& cleanup = detail::DefaultCleanupT{}) {
     // Wrap the fiber output in an RAII struct; this allows the fiber to run
     // cleanup() if the coroutine doesn't consume the output.

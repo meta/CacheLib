@@ -50,28 +50,28 @@ using namespace facebook::cachelib::interface;
 namespace {
 using LookupResult = InFlightTransfers::LookupResult;
 using SharedLookupResult = InFlightTransfers::SharedLookupResult;
-using LookupTask = folly::coro::Task<SharedLookupResult>;
+using LookupTask = folly::coro::movable_task<SharedLookupResult>;
 
-using folly::coro::Task;
+using folly::coro::movable_task;
 
 template <typename T>
-auto start(folly::ManualExecutor& executor, Task<T> task) {
+auto start(folly::ManualExecutor& executor, movable_task<T> task) {
   return folly::coro::co_withExecutor(&executor, std::move(task)).start();
 }
 
-Task<LookupResult> miss() { co_return std::nullopt; }
+movable_task<LookupResult> miss() { co_return std::nullopt; }
 
-Task<LookupResult> unexpectedLookup() {
+movable_task<LookupResult> unexpectedLookup() {
   ADD_FAILURE() << "An unused lookup factory ran";
   return miss();
 }
 
-Task<LookupResult> missAfter(std::shared_ptr<folly::coro::Baton> gate) {
+movable_task<LookupResult> missAfter(std::shared_ptr<folly::coro::Baton> gate) {
   co_await *gate;
   co_return std::nullopt;
 }
 
-[[noreturn]] Task<LookupResult> throwFromFactory() {
+[[noreturn]] movable_task<LookupResult> throwFromFactory() {
   throw std::runtime_error("factory threw");
 }
 
@@ -81,7 +81,7 @@ void expectMiss(const SharedLookupResult& result) {
   EXPECT_FALSE(result->value());
 }
 
-Task<LookupResult> lookupOtherKey(
+movable_task<LookupResult> lookupOtherKey(
     std::shared_ptr<InFlightTransfers> transfers) {
   const auto result = co_await transfers->coalesceLookup("other", miss);
   expectMiss(result);
@@ -122,12 +122,13 @@ void expectCancellationIgnored(bool precancel) {
     firstCancellation.requestCancellation();
     secondCancellation.requestCancellation();
   }
-  auto first = transfers.coalesceLookup("key", [&gate]() -> Task<LookupResult> {
-    co_await folly::coro::co_safe_point;
-    co_await gate;
-    co_await folly::coro::co_safe_point;
-    co_return std::nullopt;
-  });
+  auto first =
+      transfers.coalesceLookup("key", [&gate]() -> movable_task<LookupResult> {
+        co_await folly::coro::co_safe_point;
+        co_await gate;
+        co_await folly::coro::co_safe_point;
+        co_return std::nullopt;
+      });
   auto second = transfers.coalesceLookup("key", unexpectedLookup);
   auto producer = start(executor,
                         folly::coro::co_withCancellation(
@@ -210,7 +211,7 @@ CO_TEST(InFlightLookupsTest, FactoryCanReenterAndAwaitDifferentKey) {
 
 TEST(InFlightLookupsTest, SharesReturnedError) {
   expectSharedFindFailure(
-      []() -> Task<LookupResult> {
+      []() -> movable_task<LookupResult> {
         co_return makeError(Error::Code::FIND_FAILED, "lookup failed");
       },
       "lookup failed");
@@ -222,7 +223,7 @@ TEST(InFlightLookupsTest, SharesSynchronousFactoryException) {
 
 TEST(InFlightLookupsTest, SharesExceptionAfterSuspension) {
   expectSharedFindFailure(
-      []() -> Task<LookupResult> {
+      []() -> movable_task<LookupResult> {
         co_await folly::coro::co_reschedule_on_current_executor;
         throw std::runtime_error("task threw");
       },
@@ -230,7 +231,7 @@ TEST(InFlightLookupsTest, SharesExceptionAfterSuspension) {
 }
 
 TEST(InFlightLookupsTest, SharesNonStandardException) {
-  expectSharedFindFailure([]() -> Task<LookupResult> {
+  expectSharedFindFailure([]() -> movable_task<LookupResult> {
     co_await folly::coro::co_reschedule_on_current_executor;
     // Deliberately exercise the fallback for exceptions outside std::exception.
     // NOLINTNEXTLINE(facebook-hte-ThrowNonStdExceptionIssue)
@@ -249,7 +250,7 @@ TEST(InFlightLookupsTest,
   auto gate = std::make_shared<folly::coro::Baton>();
   std::weak_ptr gateLifetime = gate;
   auto first = transfers.coalesceLookup(
-      "key", [gate = std::move(gate)]() -> Task<LookupResult> {
+      "key", [gate = std::move(gate)]() -> movable_task<LookupResult> {
         co_await *gate;
         EXPECT_TRUE(gate->ready());
         co_return std::nullopt;
@@ -296,7 +297,7 @@ CO_TEST(InFlightLookupsTest, TasksCanOutliveRegistryAndTemporaryKey) {
     InFlightTransfers transfers;
     first.emplace(transfers.coalesceLookup(
         std::string(100, 'k'),
-        []() -> Task<LookupResult> { co_return std::nullopt; }));
+        []() -> movable_task<LookupResult> { co_return std::nullopt; }));
     second.emplace(
         transfers.coalesceLookup(std::string(100, 'k'), unexpectedLookup));
   }
@@ -321,7 +322,7 @@ CO_TEST(InFlightLookupsTest, DroppingUnstartedLookupUnblocksFollowersWithMiss) {
   auto abandoned = std::move(follower).get();
   expectMiss(abandoned);
   auto replacement = (co_await transfers.coalesceLookup(
-      "key", []() -> Task<LookupResult> { co_return std::nullopt; }));
+      "key", []() -> movable_task<LookupResult> { co_return std::nullopt; }));
   expectMiss(replacement);
   EXPECT_NE(abandoned, replacement);
 }
@@ -329,11 +330,11 @@ CO_TEST(InFlightLookupsTest, DroppingUnstartedLookupUnblocksFollowersWithMiss) {
 CO_TEST(InFlightLookupsTest, RetainedOldTasksAndResultsDoNotClearReplacement) {
   InFlightTransfers transfers;
   auto old = transfers.coalesceLookup(
-      "key", []() -> Task<LookupResult> { co_return std::nullopt; });
+      "key", []() -> movable_task<LookupResult> { co_return std::nullopt; });
   auto lateOld = transfers.coalesceLookup("key", unexpectedLookup);
   auto retained = (co_await std::move(old));
   auto replacement =
-      transfers.coalesceLookup("key", []() -> Task<LookupResult> {
+      transfers.coalesceLookup("key", []() -> movable_task<LookupResult> {
         co_return makeError(Error::Code::FIND_FAILED, "replacement");
       });
 
@@ -408,7 +409,7 @@ CO_TEST(InFlightLookupsTest, PendingAndHeldMutationPreserveLookup) {
   EXPECT_EQ(result, (co_await std::move(heldJoin)));
   EXPECT_FALSE(transfers.tryAcquireTransferToken("key"));
   const auto independent = (co_await transfers.coalesceLookup(
-      "key", []() -> Task<LookupResult> { co_return std::nullopt; }));
+      "key", []() -> movable_task<LookupResult> { co_return std::nullopt; }));
   expectMiss(independent);
   EXPECT_NE(result, independent);
   guard = {};
@@ -449,7 +450,7 @@ CO_TEST(InFlightLookupsTest, SharedHitPinsRemovedItemForLateAwait) {
       auto first = transfers.coalesceLookup(
           key,
           [handle = std::move(*found.value()).release()]() mutable
-              -> Task<LookupResult> {
+              -> movable_task<LookupResult> {
             co_return std::optional{std::move(handle)};
           });
       auto late = transfers.coalesceLookup(key, unexpectedLookup);
@@ -481,7 +482,7 @@ CO_TEST(InFlightLookupsTest, SharedHitPinsRemovedItemForLateAwait) {
 
 namespace {
 
-folly::coro::Task<UnitResult> insertLookupTestValue(
+folly::coro::movable_task<UnitResult> insertLookupTestValue(
     CacheComponent& component,
     const std::string& key,
     const std::string& value,
@@ -549,7 +550,7 @@ CO_TYPED_TEST(ReadHandleCloneComponentTest,
     auto first = transfers.coalesceLookup(
         key,
         [handle = std::move(*found.value()).release()]() mutable
-            -> Task<LookupResult> {
+            -> movable_task<LookupResult> {
           co_return std::optional{std::move(handle)};
         });
     auto second = transfers.coalesceLookup(key, unexpectedLookup);
@@ -739,7 +740,7 @@ namespace {
 using LookupScan = InFlightTransfers::LookupScan;
 using LookupOutcome = InFlightTransfers::LookupOutcome;
 
-Task<LookupOutcome> unexpectedScan(const LookupScan&) {
+movable_task<LookupOutcome> unexpectedScan(const LookupScan&) {
   ADD_FAILURE() << "An unused tier scan ran";
   co_return LookupOutcome{std::nullopt};
 }
@@ -751,17 +752,18 @@ TEST(InFlightLookupsTest, CompletedTransferInvalidatesTierScan) {
   folly::coro::Baton resume;
   int attempts = 0;
   auto first = start(
-      executor, transfers.coalesceLookup(
-                    "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
-                      if (++attempts == 1) {
-                        co_await resume;
-                        EXPECT_FALSE(scan.isCurrent());
-                        EXPECT_EQ(scan.tryAcquirePromotionToken(), nullptr);
-                        co_return LookupOutcome{
-                            makeError(Error::Code::FIND_FAILED, "stale")};
-                      }
-                      co_return LookupOutcome{std::nullopt};
-                    }));
+      executor,
+      transfers.coalesceLookup(
+          "key", [&](const LookupScan& scan) -> movable_task<LookupOutcome> {
+            if (++attempts == 1) {
+              co_await resume;
+              EXPECT_FALSE(scan.isCurrent());
+              EXPECT_EQ(scan.tryAcquirePromotionToken(), nullptr);
+              co_return LookupOutcome{
+                  makeError(Error::Code::FIND_FAILED, "stale")};
+            }
+            co_return LookupOutcome{std::nullopt};
+          }));
   auto follower =
       start(executor, transfers.coalesceLookup("key", unexpectedScan));
   executor.drain();
@@ -789,7 +791,8 @@ TEST(InFlightLookupsTest, QueuedGuardsPreserveTransferPublication) {
     auto lookup = start(
         executor,
         transfers.coalesceLookup(
-            "key", [&publish](const LookupScan& scan) -> Task<LookupOutcome> {
+            "key",
+            [&publish](const LookupScan& scan) -> movable_task<LookupOutcome> {
               const auto* token = scan.tryAcquirePromotionToken();
               EXPECT_NE(token, nullptr);
               EXPECT_TRUE(scan.isCurrent());
@@ -840,7 +843,7 @@ TEST(InFlightLookupsTest, MutationSupersedesPromotionBeforePublication) {
   auto lookup = start(
       executor,
       transfers.coalesceLookup(
-          "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+          "key", [&](const LookupScan& scan) -> movable_task<LookupOutcome> {
             const auto* token = scan.tryAcquirePromotionToken();
             EXPECT_NE(token, nullptr);
             if (++attempts == 1) {
@@ -878,15 +881,16 @@ TEST(InFlightLookupsTest, ExplicitPromotionRetryReleasesItsToken) {
   folly::ManualExecutor executor;
   int attempts = 0;
   auto lookup = start(
-      executor, transfers.coalesceLookup(
-                    "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
-                      EXPECT_TRUE(scan.isCurrent());
-                      EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
-                      if (++attempts == 1) {
-                        co_return LookupOutcome::retry();
-                      }
-                      co_return LookupOutcome{std::nullopt};
-                    }));
+      executor,
+      transfers.coalesceLookup(
+          "key", [&](const LookupScan& scan) -> movable_task<LookupOutcome> {
+            EXPECT_TRUE(scan.isCurrent());
+            EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
+            if (++attempts == 1) {
+              co_return LookupOutcome::retry();
+            }
+            co_return LookupOutcome{std::nullopt};
+          }));
   executor.drain();
   ASSERT_TRUE(lookup.isReady());
   EXPECT_EQ(attempts, 2);
@@ -898,15 +902,16 @@ TEST(InFlightLookupsTest, SharesAsyncExceptionAfterPromotionAdmission) {
   folly::ManualExecutor executor;
   int attempts = 0;
   auto lookup = start(
-      executor, transfers.coalesceLookup(
-                    "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
-                      EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
-                      co_await folly::coro::co_reschedule_on_current_executor;
-                      if (++attempts == 1) {
-                        throw std::runtime_error("promotion threw");
-                      }
-                      co_return LookupOutcome{std::nullopt};
-                    }));
+      executor,
+      transfers.coalesceLookup(
+          "key", [&](const LookupScan& scan) -> movable_task<LookupOutcome> {
+            EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
+            co_await folly::coro::co_reschedule_on_current_executor;
+            if (++attempts == 1) {
+              throw std::runtime_error("promotion threw");
+            }
+            co_return LookupOutcome{std::nullopt};
+          }));
   auto follower =
       start(executor, transfers.coalesceLookup("key", unexpectedScan));
   executor.drain();
@@ -925,7 +930,7 @@ TEST(InFlightLookupsTest, SynchronousThrowAfterUpdateIsTerminal) {
   folly::ManualExecutor executor;
   int attempts = 0;
   auto first = transfers.coalesceLookup(
-      "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+      "key", [&](const LookupScan& scan) -> movable_task<LookupOutcome> {
         if (++attempts == 1) {
           {
             folly::ManualExecutor updateExecutor;
@@ -964,15 +969,16 @@ CO_TEST(InFlightLookupsTest, AsynchronousThrowAfterUpdateIsTerminal) {
   folly::coro::Baton resume;
   int attempts = 0;
   auto producer = start(
-      executor, transfers.coalesceLookup(
-                    "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
-                      if (++attempts == 1) {
-                        co_await resume;
-                        EXPECT_FALSE(scan.isCurrent());
-                        throw std::runtime_error("task threw after update");
-                      }
-                      co_return LookupOutcome{std::nullopt};
-                    }));
+      executor,
+      transfers.coalesceLookup(
+          "key", [&](const LookupScan& scan) -> movable_task<LookupOutcome> {
+            if (++attempts == 1) {
+              co_await resume;
+              EXPECT_FALSE(scan.isCurrent());
+              throw std::runtime_error("task threw after update");
+            }
+            co_return LookupOutcome{std::nullopt};
+          }));
   auto follower =
       start(executor, transfers.coalesceLookup("key", unexpectedScan));
   executor.drain();
@@ -998,18 +1004,18 @@ TEST(InFlightLookupsTest, ThrowAfterPromotionSupersessionIsTerminal) {
   folly::ManualExecutor executor;
   folly::coro::Baton resume;
   int attempts = 0;
-  auto producer =
-      start(executor,
-            transfers.coalesceLookup(
-                "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
-                  if (++attempts == 1) {
-                    EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
-                    co_await resume;
-                    EXPECT_FALSE(scan.isCurrent());
-                    throw std::runtime_error("promotion threw after cancel");
-                  }
-                  co_return LookupOutcome{std::nullopt};
-                }));
+  auto producer = start(
+      executor,
+      transfers.coalesceLookup(
+          "key", [&](const LookupScan& scan) -> movable_task<LookupOutcome> {
+            if (++attempts == 1) {
+              EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
+              co_await resume;
+              EXPECT_FALSE(scan.isCurrent());
+              throw std::runtime_error("promotion threw after cancel");
+            }
+            co_return LookupOutcome{std::nullopt};
+          }));
   auto follower =
       start(executor, transfers.coalesceLookup("key", unexpectedScan));
   executor.drain();
@@ -1037,7 +1043,8 @@ CO_TEST(InFlightLookupsTest, OneShotErrorSurvivesRemoval) {
   folly::ManualExecutor executor;
   folly::coro::Baton resume;
   auto producer = start(
-      executor, transfers.coalesceLookup("key", [&]() -> Task<LookupResult> {
+      executor,
+      transfers.coalesceLookup("key", [&]() -> movable_task<LookupResult> {
         co_await resume;
         co_return makeError(Error::Code::FIND_FAILED, "one-shot error");
       }));
@@ -1071,7 +1078,8 @@ CO_TEST(InFlightLookupsTest, RemoveInvalidatesExistingContextOnly) {
   auto old = start(
       executor,
       transfers.coalesceLookup(
-          "key", [&oldGate](const LookupScan& scan) -> Task<LookupOutcome> {
+          "key",
+          [&oldGate](const LookupScan& scan) -> movable_task<LookupOutcome> {
             co_await oldGate;
             EXPECT_FALSE(scan.isCurrent());
             EXPECT_EQ(scan.tryAcquirePromotionToken(), nullptr);
@@ -1086,7 +1094,7 @@ CO_TEST(InFlightLookupsTest, RemoveInvalidatesExistingContextOnly) {
         InFlightTransfers::MutationKind::Remove));
   }
   auto replacement = transfers.coalesceLookup(
-      "key", [](const LookupScan& scan) -> Task<LookupOutcome> {
+      "key", [](const LookupScan& scan) -> movable_task<LookupOutcome> {
         EXPECT_TRUE(scan.isCurrent());
         co_return LookupOutcome{std::nullopt};
       });
@@ -1108,12 +1116,13 @@ CO_TEST(InFlightLookupsTest, ConditionalRemovalInvalidatesOnlyAfterSuccess) {
   folly::ManualExecutor executor;
   folly::coro::Baton finish;
   auto lookup = start(
-      executor, transfers.coalesceLookup(
-                    "key", [&finish](const LookupScan&) -> Task<LookupOutcome> {
-                      co_await finish;
-                      co_return LookupOutcome{
-                          makeError(Error::Code::FIND_FAILED, "removed")};
-                    }));
+      executor,
+      transfers.coalesceLookup(
+          "key", [&finish](const LookupScan&) -> movable_task<LookupOutcome> {
+            co_await finish;
+            co_return LookupOutcome{
+                makeError(Error::Code::FIND_FAILED, "removed")};
+          }));
   executor.drain();
   {
     auto staleRemoval = (co_await transfers.lockForOperation(
@@ -1126,7 +1135,7 @@ CO_TEST(InFlightLookupsTest, ConditionalRemovalInvalidatesOnlyAfterSuccess) {
     removal.invalidateLookup();
   }
   auto newLookup = transfers.coalesceLookup(
-      "key", [](const LookupScan&) -> Task<LookupOutcome> {
+      "key", [](const LookupScan&) -> movable_task<LookupOutcome> {
         co_return LookupOutcome{std::nullopt};
       });
   finish.post();
@@ -1189,7 +1198,7 @@ TEST(InFlightLookupsTest, RejectedPromotionDropsHitBeforeMutationDrains) {
   folly::ManualExecutor mutationExecutor;
   // Run any prematurely woken mutation while the rejected hit is still pinned.
   item.beforeUnpin = [&mutationExecutor] { mutationExecutor.drain(); };
-  auto lock = [&]() -> Task<InFlightTransfers::KeyOperationGuard> {
+  auto lock = [&]() -> movable_task<InFlightTransfers::KeyOperationGuard> {
     auto guard = co_await transfers.lockForOperation(
         "key", InFlightTransfers::TransferPolicy::CancelAndWait);
     EXPECT_FALSE(item.pinned);
@@ -1198,7 +1207,7 @@ TEST(InFlightLookupsTest, RejectedPromotionDropsHitBeforeMutationDrains) {
   auto lookup = start(
       executor,
       transfers.coalesceLookup(
-          "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+          "key", [&](const LookupScan& scan) -> movable_task<LookupOutcome> {
             if (++attempts == 1) {
               EXPECT_NE(scan.tryAcquirePromotionToken(), nullptr);
               auto hit = tryCreateHandle<ReadHandle>(*component, item);
@@ -1240,7 +1249,7 @@ CO_TEST(InFlightLookupsTest, RemovedScanDiscardsHitAndPreservesReplacement) {
   auto old = start(
       executor,
       transfers.coalesceLookup(
-          "key", [&](const LookupScan& scan) -> Task<LookupOutcome> {
+          "key", [&](const LookupScan& scan) -> movable_task<LookupOutcome> {
             auto hit = tryCreateHandle<ReadHandle>(*component, item);
             co_await resume;
             EXPECT_FALSE(scan.isCurrent());
@@ -1255,7 +1264,7 @@ CO_TEST(InFlightLookupsTest, RemovedScanDiscardsHitAndPreservesReplacement) {
         InFlightTransfers::MutationKind::Remove));
   }
   auto replacement = transfers.coalesceLookup(
-      "key", [](const LookupScan&) -> Task<LookupOutcome> {
+      "key", [](const LookupScan&) -> movable_task<LookupOutcome> {
         co_return LookupOutcome{std::nullopt};
       });
   resume.post();

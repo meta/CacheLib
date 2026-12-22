@@ -110,7 +110,7 @@ UnitResult TransferExecutor::submit(
   return folly::unit;
 }
 
-folly::coro::Task<Result<AllocatedDescriptor>>
+folly::coro::movable_task<Result<AllocatedDescriptor>>
 TransferExecutor::preparePromotion(ReadHandle source,
                                    CacheComponent& destination,
                                    Connector& connector) {
@@ -137,7 +137,7 @@ TransferExecutor::preparePromotion(ReadHandle source,
   co_return std::move(*preparation->result_);
 }
 
-folly::coro::Task<void> TransferExecutor::transferItem(
+folly::coro::movable_task<void> TransferExecutor::transferItem(
     Transfer transfer, CacheComponent& destination, Connector& connector) {
   auto& preparation = transfer.preparation;
   auto& stats = *stats_;

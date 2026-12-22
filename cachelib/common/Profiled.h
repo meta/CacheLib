@@ -99,7 +99,7 @@ class Profiled {
   void unlock() { mutexOrBaton_.unlock(); }
 
 #if FOLLY_HAS_COROUTINES
-  [[nodiscard]] folly::coro::Task<void> co_lock() {
+  [[nodiscard]] folly::coro::movable_task<void> co_lock() {
     co_await mutexOrBaton_.co_lock();
   }
 #endif

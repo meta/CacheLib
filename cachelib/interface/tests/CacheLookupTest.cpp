@@ -50,7 +50,7 @@ namespace {
 
 class LookupPause {
  public:
-  folly::coro::Task<void> wait() {
+  folly::coro::movable_task<void> wait() {
     started_.post();
     co_await released_;
   }
@@ -68,7 +68,7 @@ class LookupPause {
 
 class MutationPause {
  public:
-  folly::coro::Task<void> wait() {
+  folly::coro::movable_task<void> wait() {
     SCOPE_EXIT { ++exits; };
     co_await folly::coro::co_safe_point;
     entered = true;
@@ -86,7 +86,7 @@ class ObservedRAM final : public RAMCacheComponent {
   explicit ObservedRAM(RAMCacheComponent&& component)
       : RAMCacheComponent(std::move(component)) {}
 
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> insert(
       AllocatedHandle&& handle) override {
     ++publications;
     if (auto* pause = nextMutationPause.exchange(nullptr)) {
@@ -99,15 +99,15 @@ class ObservedRAM final : public RAMCacheComponent {
     co_return inserted;
   }
 
-  folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
-      AllocatedHandle&& handle) override {
+  folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
+  insertOrReplace(AllocatedHandle&& handle) override {
     if (auto* pause = nextMutationPause.exchange(nullptr)) {
       co_await pause->wait();
     }
     co_return co_await RAMCacheComponent::insertOrReplace(std::move(handle));
   }
 
-  folly::coro::Task<Result<std::optional<WriteDescriptor>>> findToWrite(
+  folly::coro::movable_task<Result<std::optional<WriteDescriptor>>> findToWrite(
       Key key) override {
     if (auto* pause = nextMutationPause.exchange(nullptr)) {
       co_await pause->wait();
@@ -116,7 +116,7 @@ class ObservedRAM final : public RAMCacheComponent {
   }
 
   using RAMCacheComponent::remove;
-  folly::coro::Task<Result<bool>> remove(Key key) override {
+  folly::coro::movable_task<Result<bool>> remove(Key key) override {
     if (auto* pause = nextMutationPause.exchange(nullptr)) {
       co_await pause->wait();
     }
@@ -125,12 +125,12 @@ class ObservedRAM final : public RAMCacheComponent {
 
   std::atomic<MutationPause*> nextMutationPause{nullptr};
 
-  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override {
+  folly::coro::movable_task<Result<bool>> remove(ReadHandle&& handle) override {
     ++conditionalRemovals;
     co_return co_await RAMCacheComponent::remove(std::move(handle));
   }
 
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> find(
       Key key) override {
     auto found = co_await RAMCacheComponent::find(key);
     if (auto* pause = nextFindPause.exchange(nullptr)) {
@@ -164,7 +164,7 @@ std::unique_ptr<ObservedRAM> makeRAM(const std::string& name) {
 
 class PausedConnector final : public Connector {
  public:
-  folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> transfer(
       ReadDescriptor source, AllocatedDescriptor destination) override {
     ++copies;
     started_.post();
@@ -247,8 +247,8 @@ class CacheLookupTest : public ::testing::Test {
 
 enum class Mutation { Insert, Replace, Remove, FindToWrite };
 
-folly::coro::Task<void> runCancellableMutation(Cache& cache,
-                                               Mutation mutation) {
+folly::coro::movable_task<void> runCancellableMutation(Cache& cache,
+                                                       Mutation mutation) {
   if (mutation == Mutation::Insert || mutation == Mutation::Replace) {
     auto handle = CO_ASSERT_OK(co_await cache.allocate("key", 1, 0, 0));
     if (mutation == Mutation::Insert) {
@@ -699,7 +699,7 @@ TEST_F(CacheLookupTest, FindToWriteRetriesAfterReplacementIsEvicted) {
 
 TEST_F(CacheLookupTest, RemovesExactLowerTierItemFromIterator) {
   put(*lower_, "original");
-  auto first = [&]() -> folly::coro::Task<std::optional<ReadHandle>> {
+  auto first = [&]() -> folly::coro::movable_task<std::optional<ReadHandle>> {
     auto iterator = cache_->iterator();
     auto item = co_await iterator.next();
     if (!item) {

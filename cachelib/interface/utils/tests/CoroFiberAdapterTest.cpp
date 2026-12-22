@@ -120,7 +120,7 @@ CO_TEST_F(CoroFiberAdapterTest, cancellation) {
     ASSERT_TRUE(result.hasValue());
     EXPECT_EQ(result.value(), 42);
   };
-  auto cancelTask = [&]() -> folly::coro::Task<void> {
+  auto cancelTask = [&]() -> folly::coro::movable_task<void> {
     // Ensure the fiber is inside fiberFunc() before cancellation, otherwise
     // onWorkerThread() will skip calling it
     fiberReady.wait();
@@ -151,7 +151,7 @@ CO_TEST_F(CoroFiberAdapterTest, cancellationNoCleanup) {
     cancelReady.wait();
     return 42;
   };
-  auto cancelTask = [&]() -> folly::coro::Task<void> {
+  auto cancelTask = [&]() -> folly::coro::movable_task<void> {
     fiberReady.wait();
     cs.requestCancellation();
     cancelReady.post();
@@ -167,7 +167,7 @@ CO_TEST_F(CoroFiberAdapterTest, cancellationNoCleanup) {
 }
 
 CO_TEST_F(CoroFiberAdapterTest, concurrent) {
-  auto task = [&](int value) -> folly::coro::Task<void> {
+  auto task = [&](int value) -> folly::coro::movable_task<void> {
     auto result = co_await executor_.onWorkerThread(
         [value]() -> Result<int> { return value * 2; },
         [](auto&&) { FAIL() << "should not have called cleanup function"; });

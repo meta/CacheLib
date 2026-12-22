@@ -96,10 +96,8 @@ class Cache {
    * visible
    * @return an AllocatedHandle for writing the value, or an error
    */
-  folly::coro::Task<Result<AllocatedHandle>> allocate(Key key,
-                                                      uint32_t valueSize,
-                                                      uint32_t creationTime,
-                                                      uint32_t ttlSecs);
+  folly::coro::movable_task<Result<AllocatedHandle>> allocate(
+      Key key, uint32_t valueSize, uint32_t creationTime, uint32_t ttlSecs);
 
   /**
    * Insert an item returned by allocate().
@@ -110,7 +108,7 @@ class Cache {
    * @param handle allocated item to insert
    * @return folly::unit on success, or an error
    */
-  folly::coro::Task<UnitResult> insert(AllocatedHandle&& handle);
+  folly::coro::movable_task<UnitResult> insert(AllocatedHandle&& handle);
 
   /**
    * Insert an item, replacing any existing item with the same key.
@@ -122,8 +120,8 @@ class Cache {
    * @return the displaced item when available, std::nullopt otherwise, or an
    * error
    */
-  folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
-      AllocatedHandle&& handle);
+  folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
+  insertOrReplace(AllocatedHandle&& handle);
 
   /**
    * Check whether an item exists.
@@ -137,7 +135,7 @@ class Cache {
    * @param key cache item key
    * @return whether the item exists, or an error
    */
-  folly::coro::Task<Result<bool>> exists(Key key);
+  folly::coro::movable_task<Result<bool>> exists(Key key);
 
   /**
    * Find an item for read-only access.
@@ -150,7 +148,7 @@ class Cache {
    * @param key cache item key
    * @return a ReadHandle if found, std::nullopt if absent, or an error
    */
-  folly::coro::Task<Result<std::optional<ReadHandle>>> find(Key key);
+  folly::coro::movable_task<Result<std::optional<ReadHandle>>> find(Key key);
 
   /**
    * Find an item for mutable access.
@@ -161,7 +159,8 @@ class Cache {
    * @param key cache item key
    * @return a WriteHandle if found, std::nullopt if absent, or an error
    */
-  folly::coro::Task<Result<std::optional<WriteHandle>>> findToWrite(Key key);
+  folly::coro::movable_task<Result<std::optional<WriteHandle>>> findToWrite(
+      Key key);
 
   /**
    * Iterate over non-expired items in the cache.
@@ -187,7 +186,7 @@ class Cache {
    * @param key cache item key
    * @return whether an item was removed, or an error
    */
-  folly::coro::Task<Result<bool>> remove(Key key);
+  folly::coro::movable_task<Result<bool>> remove(Key key);
 
   /**
    * Remove an item using a ReadHandle returned by this Cache. A newer item
@@ -199,7 +198,7 @@ class Cache {
    * @return true if the item was removed, false if it had already been removed
    * or replaced, or an error
    */
-  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle);
+  folly::coro::movable_task<Result<bool>> remove(ReadHandle&& handle);
 
   /**
    * Persist configured state and stop all background workers.
@@ -225,12 +224,13 @@ class Cache {
   bool isInIngress(const Handle& handle) const noexcept;
   // Removes key from components_[first..], continuing past failures. Returns
   // whether any component removed it, or the first error.
-  folly::coro::Task<Result<bool>> removeFromComponents(Key key, size_t first);
-  folly::coro::Task<FindResult> findIngress(Key key);
-  folly::coro::Task<FindResult> findImpl(Key key);
-  folly::coro::Task<InFlightTransfers::LookupOutcome> runLookup(
+  folly::coro::movable_task<Result<bool>> removeFromComponents(Key key,
+                                                               size_t first);
+  folly::coro::movable_task<FindResult> findIngress(Key key);
+  folly::coro::movable_task<FindResult> findImpl(Key key);
+  folly::coro::movable_task<InFlightTransfers::LookupOutcome> runLookup(
       Key key, const InFlightTransfers::LookupScan& scan);
-  folly::coro::Task<InFlightTransfers::LookupOutcome> promote(
+  folly::coro::movable_task<InFlightTransfers::LookupOutcome> promote(
       size_t sourceIndex,
       ReadHandle source,
       const InFlightTransfers::TransferToken& token);

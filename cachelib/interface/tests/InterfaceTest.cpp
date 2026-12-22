@@ -93,7 +93,7 @@ class TestCacheComponent : public CacheComponent {
     return name_;
   }
 
-  folly::coro::Task<Result<AllocatedDescriptor>> allocate(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> allocate(
       Key key,
       uint32_t size,
       uint32_t creationTime,
@@ -104,7 +104,7 @@ class TestCacheComponent : public CacheComponent {
         ASSERT_OK(tryCreateHandle<AllocatedHandle>(*this, *allocated)));
   }
 
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> insert(
       AllocatedHandle&& handle) override {
     auto itemIt = findAllocatedItem(handle.get());
     if (itemIt == allocatedItems_.end()) {
@@ -122,8 +122,8 @@ class TestCacheComponent : public CacheComponent {
     co_return std::nullopt;
   }
 
-  folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
-      AllocatedHandle&& handle) override {
+  folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
+  insertOrReplace(AllocatedHandle&& handle) override {
     auto itemIt = findAllocatedItem(handle.get());
     if (itemIt == allocatedItems_.end()) {
       co_return makeError(Error::Code::INVALID_ARGUMENTS,
@@ -156,19 +156,19 @@ class TestCacheComponent : public CacheComponent {
     return std::optional<DescriptorT>{std::in_place, std::move(result).value()};
   }
 
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> find(
       Key key) override {
     co_return findImpl<ReadDescriptor, ReadHandle>(key);
   }
 
-  folly::coro::Task<Result<std::optional<WriteDescriptor>>> findToWrite(
+  folly::coro::movable_task<Result<std::optional<WriteDescriptor>>> findToWrite(
       Key key) override {
     co_return findImpl<WriteDescriptor, WriteHandle>(key);
   }
 
   folly::coro::AsyncGenerator<ReadDescriptor> iterator() override { co_return; }
 
-  folly::coro::Task<Result<bool>> remove(Key key) override {
+  folly::coro::movable_task<Result<bool>> remove(Key key) override {
     auto itemIt = cachedItems_.find(key);
     if (itemIt == cachedItems_.end()) {
       co_return false;
@@ -181,7 +181,7 @@ class TestCacheComponent : public CacheComponent {
     co_return true;
   }
 
-  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override {
+  folly::coro::movable_task<Result<bool>> remove(ReadHandle&& handle) override {
     auto itemIt = cachedItems_.find(handle->getKey());
     if (itemIt == cachedItems_.end()) {
       co_return makeError(Error::Code::INVALID_ARGUMENTS,
@@ -362,7 +362,7 @@ class InterfaceTest : public ::testing::Test {
     EXPECT_TRUE(cache_.cachedItems_.empty());
   }
 
-  folly::coro::Task<void> allocateAndInsertItem() {
+  folly::coro::movable_task<void> allocateAndInsertItem() {
     auto allocHandle = CO_ASSERT_OK(co_await cache_.allocate(
         key_, /* valueSize */ 128, /* creationTime */ 1000, /* ttl */ 10));
     memcpy(allocHandle.mutableData(), data_, sizeof(data_));

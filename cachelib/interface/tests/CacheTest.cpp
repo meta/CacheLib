@@ -47,7 +47,7 @@ class DetachedLookupRAM : public RAMCacheComponent {
   explicit DetachedLookupRAM(RAMCacheComponent&& component)
       : RAMCacheComponent(std::move(component)) {}
 
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> find(
       Key key) override {
     ++asyncFinds;
     if (key == Key{"error"}) {
@@ -69,7 +69,7 @@ class RejectingInsertRAM : public RAMCacheComponent {
   explicit RejectingInsertRAM(RAMCacheComponent&& component)
       : RAMCacheComponent(std::move(component)) {}
 
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> insert(
       AllocatedHandle&&) override {
     co_return makeError(Error::Code::INSERT_FAILED, "injected insert error");
   }
@@ -81,7 +81,7 @@ class ThrowingRemoveRAM : public RAMCacheComponent {
       : RAMCacheComponent(std::move(component)) {}
 
   using RAMCacheComponent::remove;
-  folly::coro::Task<Result<bool>> remove(ReadHandle&&) override {
+  folly::coro::movable_task<Result<bool>> remove(ReadHandle&&) override {
     co_await folly::coro::co_safe_point;
     throw std::runtime_error("injected remove failure");
   }
@@ -174,7 +174,8 @@ CO_TEST(CacheConfigurationTest, IteratorLeavesItemsInTheirOriginalTiers) {
   components.push_back(factory.create());
   auto& ingress = *components[0];
   auto& lower = *components[1];
-  auto seed = [](CacheComponent& tier, Key key) -> folly::coro::Task<void> {
+  auto seed = [](CacheComponent& tier,
+                 Key key) -> folly::coro::movable_task<void> {
     auto item = CO_ASSERT_OK(
         co_await tier.allocate(key, 0, util::getCurrentTimeSec(), kTtlSecs));
     CO_ASSERT_OK(co_await tier.insert(std::move(item).release()));
@@ -238,7 +239,7 @@ class CacheTest : public ::testing::Test {
 
   void TearDown() override { EXPECT_OK(cache_->shutdown()); }
 
-  folly::coro::Task<void> insert(std::string key, std::string value) {
+  folly::coro::movable_task<void> insert(std::string key, std::string value) {
     auto handle = CO_ASSERT_OK(co_await cache_->allocate(
         key, value.size(), util::getCurrentTimeSec(), kTtlSecs));
     std::memcpy(handle->getMemory(), value.data(), value.size());

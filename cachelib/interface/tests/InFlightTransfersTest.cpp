@@ -724,10 +724,11 @@ struct ExclusionCounters {
   std::atomic<int> mutations{0};
 };
 
-folly::coro::Task<void> runTransfersAndMutations(InFlightTransfers& registry,
-                                                 ExclusionCounters& active,
-                                                 size_t worker,
-                                                 size_t iterations) {
+folly::coro::movable_task<void> runTransfersAndMutations(
+    InFlightTransfers& registry,
+    ExclusionCounters& active,
+    size_t worker,
+    size_t iterations) {
   for (size_t iteration = 0; iteration < iterations; ++iteration) {
     registry.cancel("key");
     if ((worker + iteration) % 2 == 0) {
@@ -758,7 +759,7 @@ CO_TEST(InFlightTransfersTest, ConcurrentTransfersAndMutationsNeverOverlap) {
   InFlightTransfers transfers;
   ExclusionCounters active;
   folly::CPUThreadPoolExecutor executor{kWorkers};
-  std::vector<folly::coro::TaskWithExecutor<void>> workers;
+  std::vector<folly::coro::movable_task_with_executor<void>> workers;
   workers.reserve(kWorkers);
   for (size_t worker = 0; worker < kWorkers; ++worker) {
     workers.push_back(folly::coro::co_withExecutor(

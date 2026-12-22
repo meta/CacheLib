@@ -78,7 +78,7 @@ class TransferExecutor {
    * component or connector, are reported as errors. Components and connector
    * must outlive preparation and the returned destination allocation.
    */
-  folly::coro::Task<Result<AllocatedDescriptor>> preparePromotion(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> preparePromotion(
       ReadHandle source, CacheComponent& destination, Connector& connector);
 
   /**
@@ -97,9 +97,9 @@ class TransferExecutor {
  private:
   struct Activity;
   struct Transfer;
-  folly::coro::Task<void> transferItem(Transfer transfer,
-                                       CacheComponent& destination,
-                                       Connector& connector);
+  folly::coro::movable_task<void> transferItem(Transfer transfer,
+                                               CacheComponent& destination,
+                                               Connector& connector);
 
   std::shared_ptr<CompositionStatsCollector> stats_;
   std::mutex activityMutex_;

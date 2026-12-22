@@ -336,7 +336,7 @@ FlashCacheComponent::PersistenceConfig::persistenceButNoRecovery(
 }
 
 template <typename FuncT, typename ReturnT, typename CleanupFuncT>
-folly::coro::Task<ReturnT> FlashCacheComponent::onWorkerThread(
+folly::coro::movable_task<ReturnT> FlashCacheComponent::onWorkerThread(
     FuncT&& func, CleanupFuncT&& cleanup) {
   using namespace std::chrono;
 
@@ -354,7 +354,7 @@ const std::string& FlashCacheComponent::getName() const noexcept {
   return name_;
 }
 
-folly::coro::Task<Result<FlashCacheComponent::AllocData>>
+folly::coro::movable_task<Result<FlashCacheComponent::AllocData>>
 FlashCacheComponent::allocateImpl(const HashedKey& key, uint32_t valueSize) {
   auto ret = co_await onWorkerThread(
       [=, this]() {
@@ -378,8 +378,11 @@ FlashCacheComponent::allocateImpl(const HashedKey& key, uint32_t valueSize) {
 }
 
 template <typename CacheItemT>
-folly::coro::Task<Result<AllocatedHandle>> FlashCacheComponent::allocateGeneric(
-    Key key, uint32_t size, uint32_t creationTime, uint32_t ttlSecs) {
+folly::coro::movable_task<Result<AllocatedHandle>>
+FlashCacheComponent::allocateGeneric(Key key,
+                                     uint32_t size,
+                                     uint32_t creationTime,
+                                     uint32_t ttlSecs) {
   stats_->allocate_.throughput_.calls_.inc();
 
   if (key.empty()) {
@@ -405,8 +408,11 @@ folly::coro::Task<Result<AllocatedHandle>> FlashCacheComponent::allocateGeneric(
   co_return std::move(handle);
 }
 
-folly::coro::Task<Result<AllocatedDescriptor>> FlashCacheComponent::allocate(
-    Key key, uint32_t size, uint32_t creationTime, uint32_t ttlSecs) {
+folly::coro::movable_task<Result<AllocatedDescriptor>>
+FlashCacheComponent::allocate(Key key,
+                              uint32_t size,
+                              uint32_t creationTime,
+                              uint32_t ttlSecs) {
   auto result = co_await allocateGeneric<FlashCacheItem>(key, size,
                                                          creationTime, ttlSecs);
   if (result.hasError()) {
@@ -415,7 +421,7 @@ folly::coro::Task<Result<AllocatedDescriptor>> FlashCacheComponent::allocate(
   co_return AllocatedDescriptor(std::move(result).value());
 }
 
-folly::coro::Task<UnitResult> FlashCacheComponent::insertImpl(
+folly::coro::movable_task<UnitResult> FlashCacheComponent::insertImpl(
     AllocatedHandle&& handle, bool allowReplace) {
   auto& counter = allowReplace ? stats_->insertOrReplace_ : stats_->insert_;
   counter.throughput_.calls_.inc();
@@ -439,7 +445,7 @@ folly::coro::Task<UnitResult> FlashCacheComponent::insertImpl(
   }
 }
 
-folly::coro::Task<Result<std::optional<ReadDescriptor>>>
+folly::coro::movable_task<Result<std::optional<ReadDescriptor>>>
 FlashCacheComponent::insert(AllocatedHandle&& handle) {
   auto inserted =
       co_await insertImpl(std::move(handle), /* allowReplace */ false);
@@ -449,7 +455,7 @@ FlashCacheComponent::insert(AllocatedHandle&& handle) {
   co_return std::nullopt;
 }
 
-folly::coro::Task<Result<std::optional<AllocatedHandle>>>
+folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
 FlashCacheComponent::insertOrReplace(AllocatedHandle&& handle) {
   auto inserted =
       co_await insertImpl(std::move(handle), /* allowReplace */ true);
@@ -460,7 +466,7 @@ FlashCacheComponent::insertOrReplace(AllocatedHandle&& handle) {
   });
 }
 
-folly::coro::Task<Result<std::optional<ReadDescriptor>>>
+folly::coro::movable_task<Result<std::optional<ReadDescriptor>>>
 FlashCacheComponent::find(Key key) {
   // calls_, hits_, and misses_ are not tracked here; BlockCache already tracks
   // them via lookupCount_ and succLookupCount_. See getStats().
@@ -505,7 +511,7 @@ FlashCacheComponent::find(Key key) {
 }
 
 template <typename CacheItemT>
-folly::coro::Task<Result<std::optional<WriteHandle>>>
+folly::coro::movable_task<Result<std::optional<WriteHandle>>>
 FlashCacheComponent::findToWriteGeneric(Key key) {
   stats_->findToWrite_.throughput_.calls_.inc();
   auto latencyGuard = stats_->findToWrite_.latency_.start();
@@ -549,7 +555,7 @@ FlashCacheComponent::findToWriteGeneric(Key key) {
   co_return std::move(handle);
 }
 
-folly::coro::Task<Result<std::optional<WriteDescriptor>>>
+folly::coro::movable_task<Result<std::optional<WriteDescriptor>>>
 FlashCacheComponent::findToWrite(Key key) {
   co_return toWriteDescriptor(co_await findToWriteGeneric<FlashCacheItem>(key));
 }
@@ -573,7 +579,7 @@ folly::coro::AsyncGenerator<ReadDescriptor> FlashCacheComponent::iterator() {
   }
 }
 
-folly::coro::Task<Result<bool>> FlashCacheComponent::remove(Key key) {
+folly::coro::movable_task<Result<bool>> FlashCacheComponent::remove(Key key) {
   stats_->removeByKey_.throughput_.calls_.inc();
   auto latencyGuard = stats_->removeByKey_.latency_.start();
 
@@ -608,7 +614,7 @@ folly::coro::Task<Result<bool>> FlashCacheComponent::remove(Key key) {
   }
 }
 
-folly::coro::Task<Result<bool>> FlashCacheComponent::remove(
+folly::coro::movable_task<Result<bool>> FlashCacheComponent::remove(
     ReadHandle&& handle) {
   stats_->removeByHandle_.throughput_.calls_.inc();
 
@@ -817,7 +823,7 @@ ConsistentFlashCacheComponent::create(
   }
 }
 
-folly::coro::Task<Result<AllocatedDescriptor>>
+folly::coro::movable_task<Result<AllocatedDescriptor>>
 ConsistentFlashCacheComponent::allocate(Key key,
                                         uint32_t size,
                                         uint32_t creationTime,
@@ -834,7 +840,7 @@ ConsistentFlashCacheComponent::allocate(Key key,
   co_return AllocatedDescriptor(std::move(res).value());
 }
 
-folly::coro::Task<Result<std::optional<ReadDescriptor>>>
+folly::coro::movable_task<Result<std::optional<ReadDescriptor>>>
 ConsistentFlashCacheComponent::find(Key key) {
   // NOTE: we don't need to hold onto the lock because the returned item isn't
   // holding on to a region descriptor
@@ -842,7 +848,7 @@ ConsistentFlashCacheComponent::find(Key key) {
   co_return co_await Base::find(key);
 }
 
-folly::coro::Task<Result<std::optional<WriteDescriptor>>>
+folly::coro::movable_task<Result<std::optional<WriteDescriptor>>>
 ConsistentFlashCacheComponent::findToWrite(Key key) {
   auto lock = co_await timedWlock(key, lockLatency_->findToWrite_);
   auto res = co_await Base::findToWriteGeneric<ConsistentFlashCacheItem>(key);
@@ -855,12 +861,13 @@ ConsistentFlashCacheComponent::findToWrite(Key key) {
   co_return toWriteDescriptor(std::move(res));
 }
 
-folly::coro::Task<Result<bool>> ConsistentFlashCacheComponent::remove(Key key) {
+folly::coro::movable_task<Result<bool>> ConsistentFlashCacheComponent::remove(
+    Key key) {
   auto lock = co_await timedWlock(key, lockLatency_->removeByKey_);
   co_return co_await Base::remove(key);
 }
 
-folly::coro::Task<Result<bool>> ConsistentFlashCacheComponent::remove(
+folly::coro::movable_task<Result<bool>> ConsistentFlashCacheComponent::remove(
     ReadHandle&& handle) {
   auto lock =
       co_await timedWlock(handle->getKey(), lockLatency_->removeByHandle_);
@@ -905,14 +912,14 @@ ConsistentFlashCacheComponent::ConsistentFlashCacheComponent(
                           std::move(persistenceConfig)),
       serializer_(std::move(hasher), shardsPower) {}
 
-folly::coro::Task<utils::ShardedSerializer::WriteLock>
+folly::coro::movable_task<utils::ShardedSerializer::WriteLock>
 ConsistentFlashCacheComponent::timedWlock(
     Key key, detail::LatencyMeasurementCounter& counter) {
   auto guard = counter.start();
   co_return co_await serializer_.wlock(key);
 }
 
-folly::coro::Task<utils::ShardedSerializer::ReadLock>
+folly::coro::movable_task<utils::ShardedSerializer::ReadLock>
 ConsistentFlashCacheComponent::timedRlock(
     Key key, detail::LatencyMeasurementCounter& counter) {
   auto guard = counter.start();

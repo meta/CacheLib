@@ -92,7 +92,7 @@ const CacheConfig& CacheComponentStressor::validate(
   return cacheConfig;
 }
 
-folly::coro::Task<void> CacheComponentStressor::stressCoroutine(
+folly::coro::movable_task<void> CacheComponentStressor::stressCoroutine(
     ThroughputStats& stats, OpLatencyRecorder* latency) {
   std::mt19937_64 gen(folly::Random::rand64());
   std::discrete_distribution<> opPoolDist(config_.opPoolDistribution.begin(),
@@ -132,8 +132,10 @@ folly::coro::Task<void> CacheComponentStressor::stressCoroutine(
   wg_->markFinish();
 }
 
-folly::coro::Task<OpResultType> CacheComponentStressor::executeOperation(
-    ThroughputStats& stats, const Request& req, OpType op) {
+folly::coro::movable_task<OpResultType>
+CacheComponentStressor::executeOperation(ThroughputStats& stats,
+                                         const Request& req,
+                                         OpType op) {
   // Extract all fields from req before any co_await. The req reference points
   // to a thread-local that can be overwritten after coroutine thread migration.
   std::string ownedKey(req.key);
@@ -179,7 +181,7 @@ folly::coro::Task<OpResultType> CacheComponentStressor::executeOperation(
   }
 }
 
-folly::coro::Task<OpResultType> CacheComponentStressor::setKey(
+folly::coro::movable_task<OpResultType> CacheComponentStressor::setKey(
     ThroughputStats& stats,
     const std::string_view key,
     size_t size,
@@ -221,7 +223,7 @@ folly::coro::Task<OpResultType> CacheComponentStressor::setKey(
   co_return OpResultType::kSetSuccess;
 }
 
-folly::coro::Task<OpResultType> CacheComponentStressor::getKey(
+folly::coro::movable_task<OpResultType> CacheComponentStressor::getKey(
     ThroughputStats& stats,
     const std::string_view key,
     size_t size,
@@ -247,7 +249,7 @@ folly::coro::Task<OpResultType> CacheComponentStressor::getKey(
   co_return OpResultType::kGetHit;
 }
 
-folly::coro::Task<OpResultType> CacheComponentStressor::deleteKey(
+folly::coro::movable_task<OpResultType> CacheComponentStressor::deleteKey(
     ThroughputStats& stats, const std::string_view key) {
   ++stats.del;
 

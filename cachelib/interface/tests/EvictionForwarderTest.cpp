@@ -90,7 +90,7 @@ class EvictionForwarderTest : public ::testing::Test {
   }
 
   // Fills the source past capacity; LRU evicts key_0 first, then key_1.
-  folly::coro::Task<void> fillSource() {
+  folly::coro::movable_task<void> fillSource() {
     for (size_t i = 0; i < kNumItems; ++i) {
       const auto value = valueOf(i);
       auto allocated = CO_ASSERT_OK(

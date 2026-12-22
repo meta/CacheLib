@@ -89,7 +89,7 @@ class FlashCacheComponent : public CacheComponentWithStats {
   // ------------------------------ Interface ------------------------------ //
 
   const std::string& getName() const noexcept override;
-  folly::coro::Task<Result<AllocatedDescriptor>> allocate(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> allocate(
       Key key, uint32_t size, uint32_t creationTime, uint32_t ttlSecs) override;
   /**
    * Never retains the inserted item (returns std::nullopt on success): a
@@ -97,16 +97,16 @@ class FlashCacheComponent : public CacheComponentWithStats {
    * shard lock that ConsistentFlashCacheComponent's allocations hold, or copy
    * the whole value.
    */
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> insert(
       AllocatedHandle&& handle) override;
-  folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
-      AllocatedHandle&& handle) override;
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
+  folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
+  insertOrReplace(AllocatedHandle&& handle) override;
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> find(
       Key key) override;
-  folly::coro::Task<Result<std::optional<WriteDescriptor>>> findToWrite(
+  folly::coro::movable_task<Result<std::optional<WriteDescriptor>>> findToWrite(
       Key key) override;
   folly::coro::AsyncGenerator<ReadDescriptor> iterator() override;
-  folly::coro::Task<Result<bool>> remove(Key key) override;
+  folly::coro::movable_task<Result<bool>> remove(Key key) override;
   /**
    * NOTE: BlockCache removes by key hash, so this also removes (and returns
    * true for) a newer item inserted with the same key after the handle was
@@ -114,7 +114,7 @@ class FlashCacheComponent : public CacheComponentWithStats {
    * TODO: remove only if the index still points at the handle's address
    * (Index::removeIfMatch()).
    */
-  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override;
+  folly::coro::movable_task<Result<bool>> remove(ReadHandle&& handle) override;
   UnitResult shutdown() override;
   CacheComponentStats getStats() const noexcept override;
 
@@ -131,11 +131,11 @@ class FlashCacheComponent : public CacheComponentWithStats {
   // Helpers in which the returned cache item is templatized so we can share the
   // implementation with child classes
   template <typename CacheItemT>
-  folly::coro::Task<Result<AllocatedHandle>> allocateGeneric(
+  folly::coro::movable_task<Result<AllocatedHandle>> allocateGeneric(
       Key key, uint32_t size, uint32_t creationTime, uint32_t ttlSecs);
   template <typename CacheItemT>
-  folly::coro::Task<Result<std::optional<WriteHandle>>> findToWriteGeneric(
-      Key key);
+  folly::coro::movable_task<Result<std::optional<WriteHandle>>>
+  findToWriteGeneric(Key key);
 
  private:
   std::string name_;
@@ -150,16 +150,16 @@ class FlashCacheComponent : public CacheComponentWithStats {
   template <typename FuncT,
             typename ReturnT = std::invoke_result_t<FuncT>,
             typename CleanupFuncT = utils::detail::DefaultCleanupT>
-  folly::coro::Task<ReturnT> onWorkerThread(FuncT&& func,
-                                            CleanupFuncT&& cleanup = {});
+  folly::coro::movable_task<ReturnT> onWorkerThread(
+      FuncT&& func, CleanupFuncT&& cleanup = {});
 
   // Helpers used by multiple other APIs
   using AllocData = navy::BlockCache::AllocData;
-  folly::coro::Task<Result<AllocData>> allocateImpl(const HashedKey& key,
-                                                    uint32_t valueSize);
+  folly::coro::movable_task<Result<AllocData>> allocateImpl(
+      const HashedKey& key, uint32_t valueSize);
   bool writeBackImpl(CacheItem& item, bool allowReplace);
-  folly::coro::Task<UnitResult> insertImpl(AllocatedHandle&& handle,
-                                           bool allowReplace);
+  folly::coro::movable_task<UnitResult> insertImpl(AllocatedHandle&& handle,
+                                                   bool allowReplace);
 
   // ------------------------------ Interface ------------------------------ //
 
@@ -239,7 +239,7 @@ class ConsistentFlashCacheComponent : public FlashCacheComponent {
    * lock. The returned descriptor owns a handle that holds the lock until it is
    * either inserted or destroyed.
    */
-  folly::coro::Task<Result<AllocatedDescriptor>> allocate(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> allocate(
       Key key, uint32_t size, uint32_t creationTime, uint32_t ttlSecs) override;
 
   // don't need to override insert() or insertOrReplace() since AllocatedHandle
@@ -249,7 +249,7 @@ class ConsistentFlashCacheComponent : public FlashCacheComponent {
    * Same as FlashCacheComponent::find() but runs while holding a shared lock.
    * The returned descriptor *does not* hold on to the lock after returning.
    */
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> find(
       Key key) override;
 
   /**
@@ -257,15 +257,15 @@ class ConsistentFlashCacheComponent : public FlashCacheComponent {
    * exclusive lock. The returned descriptor holds the lock until it is
    * destroyed (after write back if it was accessed through mutableData()).
    */
-  folly::coro::Task<Result<std::optional<WriteDescriptor>>> findToWrite(
+  folly::coro::movable_task<Result<std::optional<WriteDescriptor>>> findToWrite(
       Key key) override;
 
   /**
    * Same as FlashCacheComponent::remove() but runs while holding an exclusive
    * lock.
    */
-  folly::coro::Task<Result<bool>> remove(Key key) override;
-  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override;
+  folly::coro::movable_task<Result<bool>> remove(Key key) override;
+  folly::coro::movable_task<Result<bool>> remove(ReadHandle&& handle) override;
 
   CacheComponentStats getStats() const noexcept override;
 
@@ -293,9 +293,9 @@ class ConsistentFlashCacheComponent : public FlashCacheComponent {
       uint8_t shardsPower);
 
   // Helpers to time lock acquisition latency
-  folly::coro::Task<utils::ShardedSerializer::WriteLock> timedWlock(
+  folly::coro::movable_task<utils::ShardedSerializer::WriteLock> timedWlock(
       Key key, detail::LatencyMeasurementCounter& counter);
-  folly::coro::Task<utils::ShardedSerializer::ReadLock> timedRlock(
+  folly::coro::movable_task<utils::ShardedSerializer::ReadLock> timedRlock(
       Key key, detail::LatencyMeasurementCounter& counter);
 
   // ------------------------------ Interface ------------------------------ //

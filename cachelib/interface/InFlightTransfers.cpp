@@ -243,7 +243,7 @@ std::shared_ptr<InFlightTransfers::Entry> InFlightTransfers::getOrCreateEntry(
   return existing ? std::move(existing) : std::move(entry);
 }
 
-folly::coro::Task<InFlightTransfers::SharedLookupResult>
+folly::coro::movable_task<InFlightTransfers::SharedLookupResult>
 InFlightTransfers::waitForLookup(std::shared_ptr<GetCtx> context) {
   co_await context->finished_;
   co_return GetCtx::shareResult(std::move(context));
@@ -260,7 +260,7 @@ InFlightTransfers::LookupResult lookupFailure(const char* message) noexcept {
 }
 } // namespace
 
-folly::coro::Task<InFlightTransfers::SharedLookupResult>
+folly::coro::movable_task<InFlightTransfers::SharedLookupResult>
 InFlightTransfers::runLookup(LookupOwner owner, LookupFunction lookup) {
   if (!lookup) {
     co_return owner.complete(lookupFailure("lookup factory is empty"));
@@ -277,7 +277,7 @@ InFlightTransfers::runLookup(LookupOwner owner, LookupFunction lookup) {
   }
 }
 
-folly::coro::Task<InFlightTransfers::SharedLookupResult>
+folly::coro::movable_task<InFlightTransfers::SharedLookupResult>
 InFlightTransfers::runLookup(LookupOwner owner,
                              ValidatedLookupFunction lookup) {
   if (!lookup) {
@@ -323,14 +323,14 @@ InFlightTransfers::runLookup(LookupOwner owner,
   }
 }
 
-folly::coro::Task<InFlightTransfers::SharedLookupResult>
+folly::coro::movable_task<InFlightTransfers::SharedLookupResult>
 InFlightTransfers::coalesceLookup(Key key, LookupFunction lookup) {
   // The helper consumes the callable before returning its task.
   // NOLINTNEXTLINE(facebook-folly-coro-return-captures-local-var)
   return coalesceLookupImpl(key, lookup);
 }
 
-folly::coro::Task<InFlightTransfers::SharedLookupResult>
+folly::coro::movable_task<InFlightTransfers::SharedLookupResult>
 InFlightTransfers::coalesceLookup(Key key, ValidatedLookupFunction lookup) {
   // The helper consumes the callable before returning its task.
   // NOLINTNEXTLINE(facebook-folly-coro-return-captures-local-var)
@@ -338,7 +338,7 @@ InFlightTransfers::coalesceLookup(Key key, ValidatedLookupFunction lookup) {
 }
 
 template <typename Function>
-folly::coro::Task<InFlightTransfers::SharedLookupResult>
+folly::coro::movable_task<InFlightTransfers::SharedLookupResult>
 InFlightTransfers::coalesceLookupImpl(Key key, Function& lookup) {
   auto entry = getOrCreateEntry(state_, std::string{key.data(), key.size()});
   std::shared_ptr<GetCtx> context;
@@ -486,7 +486,7 @@ void InFlightTransfers::cancel(Key key) {
   }
 }
 
-folly::coro::Task<void> InFlightTransfers::cancelAndWait(Key key) {
+folly::coro::movable_task<void> InFlightTransfers::cancelAndWait(Key key) {
   auto node = findRegistration(key);
   if (node && node->isTransfer()) {
     node->cancellation_.requestCancellation();
@@ -494,7 +494,7 @@ folly::coro::Task<void> InFlightTransfers::cancelAndWait(Key key) {
   return waitForCompletion(std::move(node));
 }
 
-folly::coro::Task<void> InFlightTransfers::waitForTransfer(Key key) {
+folly::coro::movable_task<void> InFlightTransfers::waitForTransfer(Key key) {
   auto node = findRegistration(key);
   if (node && !node->cancellation_.canBeCancelled()) {
     node.reset();
@@ -502,11 +502,11 @@ folly::coro::Task<void> InFlightTransfers::waitForTransfer(Key key) {
   return waitForCompletion(std::move(node), true);
 }
 
-folly::coro::Task<void> InFlightTransfers::waitForOperation(Key key) {
+folly::coro::movable_task<void> InFlightTransfers::waitForOperation(Key key) {
   return waitForCompletion(findRegistration(key), true);
 }
 
-folly::coro::Task<void> InFlightTransfers::waitForCompletion(
+folly::coro::movable_task<void> InFlightTransfers::waitForCompletion(
     std::shared_ptr<Registration> node, bool lookupWait) {
   if (node) {
     if (lookupWait) {
@@ -516,7 +516,7 @@ folly::coro::Task<void> InFlightTransfers::waitForCompletion(
   }
 }
 
-folly::coro::Task<InFlightTransfers::KeyOperationGuard>
+folly::coro::movable_task<InFlightTransfers::KeyOperationGuard>
 InFlightTransfers::lockForOperation(Key key,
                                     TransferPolicy policy,
                                     MutationKind kind) {
@@ -524,7 +524,7 @@ InFlightTransfers::lockForOperation(Key key,
                               policy, kind);
 }
 
-folly::coro::Task<InFlightTransfers::KeyOperationGuard>
+folly::coro::movable_task<InFlightTransfers::KeyOperationGuard>
 InFlightTransfers::lockForOperationImpl(std::shared_ptr<State> state,
                                         std::string key,
                                         TransferPolicy policy,

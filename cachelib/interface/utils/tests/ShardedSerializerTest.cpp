@@ -73,16 +73,17 @@ CO_TEST_F(ShardedSerializerTest, RlockWlock) {
 
 CO_TEST_F(ShardedSerializerTest, WithRlockCoro) {
   auto res = co_await serializer_->withRlock(
-      key, []() -> folly::coro::Task<int> { co_return 42; });
+      key, []() -> folly::coro::movable_task<int> { co_return 42; });
   EXPECT_EQ(res, 42);
 }
 
 CO_TEST_F(ShardedSerializerTest, WithRlockVoidCoro) {
   int res;
-  co_await serializer_->withRlock(key, [&]() -> folly::coro::Task<void> {
-    res = 42;
-    co_return;
-  });
+  co_await serializer_->withRlock(key,
+                                  [&]() -> folly::coro::movable_task<void> {
+                                    res = 42;
+                                    co_return;
+                                  });
   EXPECT_EQ(res, 42);
 }
 
@@ -99,16 +100,17 @@ CO_TEST_F(ShardedSerializerTest, WithRlockVoidFunc) {
 
 CO_TEST_F(ShardedSerializerTest, WithWlockCoro) {
   auto res = co_await serializer_->withWlock(
-      key, []() -> folly::coro::Task<int> { co_return 42; });
+      key, []() -> folly::coro::movable_task<int> { co_return 42; });
   EXPECT_EQ(res, 42);
 }
 
 CO_TEST_F(ShardedSerializerTest, WithWlockVoidCoro) {
   int res;
-  co_await serializer_->withWlock(key, [&]() -> folly::coro::Task<void> {
-    res = 42;
-    co_return;
-  });
+  co_await serializer_->withWlock(key,
+                                  [&]() -> folly::coro::movable_task<void> {
+                                    res = 42;
+                                    co_return;
+                                  });
   EXPECT_EQ(res, 42);
 }
 
@@ -155,13 +157,14 @@ CO_TEST_F(ShardedSerializerTest, ConcurrentSameShard) {
   size_t maxConcurrentReaders = 0;
 
   // Multiple readers to the same shard are allowed to grab the lock
-  auto sharedReadTask = [&](Key key) -> folly::coro::Task<void> {
-    co_await serializer_->withRlock(key, [&]() -> folly::coro::Task<void> {
-      auto reader = ++currentReader;
-      maxConcurrentReaders = std::max(maxConcurrentReaders, reader);
-      co_await folly::coro::co_reschedule_on_current_executor;
-      --currentReader;
-    });
+  auto sharedReadTask = [&](Key key) -> folly::coro::movable_task<void> {
+    co_await serializer_->withRlock(
+        key, [&]() -> folly::coro::movable_task<void> {
+          auto reader = ++currentReader;
+          maxConcurrentReaders = std::max(maxConcurrentReaders, reader);
+          co_await folly::coro::co_reschedule_on_current_executor;
+          --currentReader;
+        });
   };
   co_await folly::coro::collectAll(sharedReadTask(keys[0]),
                                    sharedReadTask(keys[1]),
@@ -169,21 +172,23 @@ CO_TEST_F(ShardedSerializerTest, ConcurrentSameShard) {
   EXPECT_EQ(maxConcurrentReaders, 3);
 
   // Readers and writers to the same shard should block each other
-  auto readTask = [&](Key key) -> folly::coro::Task<void> {
-    co_await serializer_->withRlock(key, [&]() -> folly::coro::Task<void> {
-      ++currentReader;
-      EXPECT_EQ(currentWriter, 0);
-      co_await folly::coro::co_reschedule_on_current_executor;
-      --currentReader;
-    });
+  auto readTask = [&](Key key) -> folly::coro::movable_task<void> {
+    co_await serializer_->withRlock(
+        key, [&]() -> folly::coro::movable_task<void> {
+          ++currentReader;
+          EXPECT_EQ(currentWriter, 0);
+          co_await folly::coro::co_reschedule_on_current_executor;
+          --currentReader;
+        });
   };
-  auto writeTask = [&](Key key) -> folly::coro::Task<void> {
-    co_await serializer_->withWlock(key, [&]() -> folly::coro::Task<void> {
-      ++currentWriter;
-      EXPECT_EQ(currentReader, 0);
-      co_await folly::coro::co_reschedule_on_current_executor;
-      --currentWriter;
-    });
+  auto writeTask = [&](Key key) -> folly::coro::movable_task<void> {
+    co_await serializer_->withWlock(
+        key, [&]() -> folly::coro::movable_task<void> {
+          ++currentWriter;
+          EXPECT_EQ(currentReader, 0);
+          co_await folly::coro::co_reschedule_on_current_executor;
+          --currentWriter;
+        });
   };
   co_await folly::coro::collectAll(readTask(keys[0]), writeTask(keys[1]));
   co_await folly::coro::collectAll(writeTask(keys[0]), readTask(keys[1]));
@@ -208,25 +213,27 @@ CO_TEST_F(ShardedSerializerTest, ConcurrentDifferentShards) {
   size_t currentWriter = 0;
 
   // Readers and writers to different shards are allowed to grab the lock
-  auto readTask = [&](Key key) -> folly::coro::Task<void> {
-    co_await serializer_->withRlock(key, [&]() -> folly::coro::Task<void> {
-      ++currentReader;
-      bool sawWriter = currentWriter > 0;
-      co_await folly::coro::co_reschedule_on_current_executor;
-      sawWriter |= currentWriter > 0;
-      EXPECT_TRUE(sawWriter);
-      --currentReader;
-    });
+  auto readTask = [&](Key key) -> folly::coro::movable_task<void> {
+    co_await serializer_->withRlock(
+        key, [&]() -> folly::coro::movable_task<void> {
+          ++currentReader;
+          bool sawWriter = currentWriter > 0;
+          co_await folly::coro::co_reschedule_on_current_executor;
+          sawWriter |= currentWriter > 0;
+          EXPECT_TRUE(sawWriter);
+          --currentReader;
+        });
   };
-  auto writeTask = [&](Key key) -> folly::coro::Task<void> {
-    co_await serializer_->withWlock(key, [&]() -> folly::coro::Task<void> {
-      ++currentWriter;
-      bool sawReader = currentReader > 0;
-      co_await folly::coro::co_reschedule_on_current_executor;
-      sawReader |= currentReader > 0;
-      EXPECT_TRUE(sawReader);
-      --currentWriter;
-    });
+  auto writeTask = [&](Key key) -> folly::coro::movable_task<void> {
+    co_await serializer_->withWlock(
+        key, [&]() -> folly::coro::movable_task<void> {
+          ++currentWriter;
+          bool sawReader = currentReader > 0;
+          co_await folly::coro::co_reschedule_on_current_executor;
+          sawReader |= currentReader > 0;
+          EXPECT_TRUE(sawReader);
+          --currentWriter;
+        });
   };
 
   co_await folly::coro::collectAll(readTask(keys[0]), writeTask(keys[1]));
@@ -244,21 +251,22 @@ CO_TEST_F(ShardedSerializerTest, CancelledTaskWaitingForLockExits) {
   folly::CancellationSource cancelSource;
   bool aCompleted = false, bCompleted = false, cCompleted = false;
 
-  auto taskA = [&, this]() -> folly::coro::Task<void> {
-    co_await serializer_->withWlock(key, [&]() -> folly::coro::Task<void> {
-      co_await release;
-      aCompleted = true;
-    });
+  auto taskA = [&, this]() -> folly::coro::movable_task<void> {
+    co_await serializer_->withWlock(key,
+                                    [&]() -> folly::coro::movable_task<void> {
+                                      co_await release;
+                                      aCompleted = true;
+                                    });
   };
-  auto taskB = [&, this]() -> folly::coro::Task<void> {
+  auto taskB = [&, this]() -> folly::coro::movable_task<void> {
     co_await folly::coro::co_awaitTry(folly::coro::co_withCancellation(
         cancelSource.getToken(),
         serializer_->withWlock(key, [&]() { bCompleted = true; })));
   };
-  auto taskC = [&, this]() -> folly::coro::Task<void> {
+  auto taskC = [&, this]() -> folly::coro::movable_task<void> {
     co_await serializer_->withWlock(key, [&]() { cCompleted = true; });
   };
-  auto orchestrator = [&]() -> folly::coro::Task<void> {
+  auto orchestrator = [&]() -> folly::coro::movable_task<void> {
     cancelSource.requestCancellation();
     release.post();
     co_return;
@@ -278,15 +286,15 @@ CO_TEST_F(ShardedSerializerTest, CancelledTaskWithLockFinishes) {
   folly::CancellationSource cancelSource;
   bool workCompleted{false};
 
-  auto task = [&]() -> folly::coro::Task<void> {
+  auto task = [&]() -> folly::coro::movable_task<void> {
     co_await folly::coro::co_withCancellation(
         cancelSource.getToken(),
-        serializer_->withWlock(key, [&]() -> folly::coro::Task<void> {
+        serializer_->withWlock(key, [&]() -> folly::coro::movable_task<void> {
           co_await releaseBaton; // doesn't support cancellation
           workCompleted = true;
         }));
   };
-  auto orchestrator = [&]() -> folly::coro::Task<void> {
+  auto orchestrator = [&]() -> folly::coro::movable_task<void> {
     cancelSource.requestCancellation();
     releaseBaton.post();
     co_return;
@@ -302,20 +310,20 @@ CO_TEST_F(ShardedSerializerTest, CancelledTaskWithLockExits) {
   folly::CancellationSource cancelSource;
   bool aStarted{false}, aCompleted{false}, bCompleted{false};
 
-  auto taskA = [&]() -> folly::coro::Task<void> {
+  auto taskA = [&]() -> folly::coro::movable_task<void> {
     co_await folly::coro::co_awaitTry(folly::coro::co_withCancellation(
         cancelSource.getToken(),
-        serializer_->withWlock(key, [&]() -> folly::coro::Task<void> {
+        serializer_->withWlock(key, [&]() -> folly::coro::movable_task<void> {
           aStarted = true;
           // supports cancellation, token automatically linked to parent
           co_await folly::coro::sleep(std::chrono::seconds(3600));
           aCompleted = true;
         })));
   };
-  auto taskB = [&]() -> folly::coro::Task<void> {
+  auto taskB = [&]() -> folly::coro::movable_task<void> {
     co_await serializer_->withWlock(key, [&]() { bCompleted = true; });
   };
-  auto orchestrator = [&]() -> folly::coro::Task<void> {
+  auto orchestrator = [&]() -> folly::coro::movable_task<void> {
     cancelSource.requestCancellation();
     co_return;
   };

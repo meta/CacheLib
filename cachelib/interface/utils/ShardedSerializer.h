@@ -69,7 +69,7 @@ class ShardedSerializer {
   /* wrap type in a Task (if not already a Task) */
   template <typename Type>
   using TaskWrapper =
-      std::conditional_t<IsCoro<Type>, Type, folly::coro::Task<Type>>;
+      std::conditional_t<IsCoro<Type>, Type, folly::coro::movable_task<Type>>;
 
  public:
   using Mutex = folly::coro::SharedMutex;
@@ -103,7 +103,7 @@ class ShardedSerializer {
    * @param key key whose lock to acquire
    * @return    an RAII ReadLock holding a shared lock
    */
-  folly::coro::Task<ReadLock> rlock(Key key) const {
+  folly::coro::movable_task<ReadLock> rlock(Key key) const {
     co_return co_await folly::coro::detachOnCancel(
         getMutex(key).co_scoped_lock_shared());
   }
@@ -115,7 +115,7 @@ class ShardedSerializer {
    * @param key key whose lock to acquire
    * @return    an RAII WriteLock holding an exclusive lock
    */
-  folly::coro::Task<WriteLock> wlock(Key key) {
+  folly::coro::movable_task<WriteLock> wlock(Key key) {
     co_return co_await folly::coro::detachOnCancel(
         getMutex(key).co_scoped_lock());
   }

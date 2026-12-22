@@ -40,7 +40,7 @@ class Connector {
    * @return the destination on success, so the caller can insert it, or an
    *         error result otherwise
    */
-  virtual folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+  virtual folly::coro::movable_task<Result<AllocatedDescriptor>> transfer(
       ReadDescriptor source, AllocatedDescriptor destination) = 0;
 };
 

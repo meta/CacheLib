@@ -99,9 +99,9 @@ class MemcpyConnectorTest : public ::testing::Test {
     EXPECT_OK(flash_->shutdown());
   }
 
-  folly::coro::Task<void> put(CacheComponent& cache,
-                              const std::string& key,
-                              const std::string& data) {
+  folly::coro::movable_task<void> put(CacheComponent& cache,
+                                      const std::string& key,
+                                      const std::string& data) {
     auto descriptor = CO_ASSERT_OK(co_await cache.allocate(
         key, data.size(), util::getCurrentTimeSec(), kTtlSecs));
     std::memcpy(descriptor.mutableData(), data.data(), data.size());
@@ -111,7 +111,7 @@ class MemcpyConnectorTest : public ::testing::Test {
   // find -> allocate -> transfer -> insert. An unset @destSize sizes the
   // destination to fit the source; tests pass a mismatched value to force a
   // rejection.
-  folly::coro::Task<UnitResult> transferDescriptor(
+  folly::coro::movable_task<UnitResult> transferDescriptor(
       ReadDescriptor source,
       CacheComponent& dst,
       std::optional<uint32_t> destSize = std::nullopt) {
@@ -139,7 +139,7 @@ class MemcpyConnectorTest : public ::testing::Test {
     co_return folly::unit;
   }
 
-  folly::coro::Task<UnitResult> transfer(
+  folly::coro::movable_task<UnitResult> transfer(
       CacheComponent& src,
       CacheComponent& dst,
       const std::string& key,
@@ -156,9 +156,9 @@ class MemcpyConnectorTest : public ::testing::Test {
     co_return co_await transferDescriptor(std::move(source), dst, destSize);
   }
 
-  folly::coro::Task<void> expectValue(CacheComponent& cache,
-                                      const std::string& key,
-                                      const std::string& data) {
+  folly::coro::movable_task<void> expectValue(CacheComponent& cache,
+                                              const std::string& key,
+                                              const std::string& data) {
     auto found = CO_ASSERT_OK(co_await cache.find(key));
     CO_ASSERT_TRUE(found.has_value());
     EXPECT_EQ(

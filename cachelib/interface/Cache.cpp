@@ -86,7 +86,7 @@ Cache::~Cache() {
   }
 }
 
-folly::coro::Task<Result<AllocatedHandle>> Cache::allocate(
+folly::coro::movable_task<Result<AllocatedHandle>> Cache::allocate(
     Key key, uint32_t valueSize, uint32_t creationTime, uint32_t ttlSecs) {
   auto result = co_await components_.front()->allocate(key, valueSize,
                                                        creationTime, ttlSecs);
@@ -105,7 +105,7 @@ bool Cache::isInIngress(const Handle& handle) const noexcept {
   return handle && &handle.cache_ == components_.front().get();
 }
 
-folly::coro::Task<UnitResult> Cache::insert(AllocatedHandle&& handle) {
+folly::coro::movable_task<UnitResult> Cache::insert(AllocatedHandle&& handle) {
   if (!isInIngress(handle)) {
     co_return makeError(Error::Code::INVALID_ARGUMENTS,
                         "handle does not belong to Cache ingress");
@@ -133,8 +133,8 @@ folly::coro::Task<UnitResult> Cache::insert(AllocatedHandle&& handle) {
   co_return std::move(inserted).then([](auto) { return folly::unit; });
 }
 
-folly::coro::Task<Result<bool>> Cache::removeFromComponents(Key key,
-                                                            size_t first) {
+folly::coro::movable_task<Result<bool>> Cache::removeFromComponents(
+    Key key, size_t first) {
   bool anyRemoved = false;
   std::optional<Error> error;
   for (size_t i = first; i < components_.size(); ++i) {
@@ -154,7 +154,7 @@ folly::coro::Task<Result<bool>> Cache::removeFromComponents(Key key,
   co_return anyRemoved;
 }
 
-folly::coro::Task<Result<std::optional<AllocatedHandle>>>
+folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
 Cache::insertOrReplace(AllocatedHandle&& handle) {
   if (!isInIngress(handle)) {
     co_return makeError(Error::Code::INVALID_ARGUMENTS,
@@ -174,7 +174,7 @@ Cache::insertOrReplace(AllocatedHandle&& handle) {
       components_.front()->insertOrReplace(std::move(handle)));
 }
 
-folly::coro::Task<Result<bool>> Cache::exists(Key key) {
+folly::coro::movable_task<Result<bool>> Cache::exists(Key key) {
   if (components_.size() == 1) {
     auto result = co_await components_.front()->find(key);
     if (result.hasError()) {
@@ -189,7 +189,7 @@ folly::coro::Task<Result<bool>> Cache::exists(Key key) {
   co_return result->has_value();
 }
 
-folly::coro::Task<Cache::FindResult> Cache::findIngress(Key key) {
+folly::coro::movable_task<Cache::FindResult> Cache::findIngress(Key key) {
   auto found = co_await components_.front()->find(key);
   if (found.hasError()) {
     co_return folly::makeUnexpected(std::move(found).error());
@@ -204,7 +204,7 @@ folly::coro::Task<Cache::FindResult> Cache::findIngress(Key key) {
   co_return std::move(found).value().value().release();
 }
 
-folly::coro::Task<Cache::FindResult> Cache::find(Key key) {
+folly::coro::movable_task<Cache::FindResult> Cache::find(Key key) {
   compositionStats_->readLookupCalls.inc();
   auto result = co_await findImpl(key);
   if (result.hasValue() && result->has_value()) {
@@ -217,7 +217,7 @@ folly::coro::Task<Cache::FindResult> Cache::find(Key key) {
   co_return result;
 }
 
-folly::coro::Task<Cache::FindResult> Cache::findImpl(Key key) {
+folly::coro::movable_task<Cache::FindResult> Cache::findImpl(Key key) {
   auto fast = co_await findIngress(key);
   if (components_.size() == 1 || fast.hasError() || fast->has_value()) {
     co_return std::move(fast);
@@ -239,7 +239,7 @@ folly::coro::Task<Cache::FindResult> Cache::findImpl(Key key) {
   co_return std::move(cloned).value();
 }
 
-folly::coro::Task<InFlightTransfers::LookupOutcome> Cache::runLookup(
+folly::coro::movable_task<InFlightTransfers::LookupOutcome> Cache::runLookup(
     Key key, const InFlightTransfers::LookupScan& scan) {
   using Outcome = InFlightTransfers::LookupOutcome;
   for (size_t i = 0; i < components_.size(); ++i) {
@@ -280,7 +280,7 @@ folly::coro::Task<InFlightTransfers::LookupOutcome> Cache::runLookup(
   co_return Outcome{std::nullopt};
 }
 
-folly::coro::Task<InFlightTransfers::LookupOutcome> Cache::promote(
+folly::coro::movable_task<InFlightTransfers::LookupOutcome> Cache::promote(
     size_t sourceIndex,
     ReadHandle source,
     const InFlightTransfers::TransferToken& token) {
@@ -368,8 +368,8 @@ folly::coro::Task<InFlightTransfers::LookupOutcome> Cache::promote(
   co_return Outcome::retry();
 }
 
-folly::coro::Task<Result<std::optional<WriteHandle>>> Cache::findToWrite(
-    Key key) {
+folly::coro::movable_task<Result<std::optional<WriteHandle>>>
+Cache::findToWrite(Key key) {
   compositionStats_->writeLookupCalls.inc();
   for (;;) {
     std::optional<ReadHandle> pinned;
@@ -422,7 +422,7 @@ folly::coro::AsyncGenerator<ReadHandle> Cache::iterator() {
   }
 }
 
-folly::coro::Task<Result<bool>> Cache::remove(Key key) {
+folly::coro::movable_task<Result<bool>> Cache::remove(Key key) {
   if (components_.size() == 1) {
     co_return co_await components_.front()->remove(key);
   }
@@ -432,7 +432,7 @@ folly::coro::Task<Result<bool>> Cache::remove(Key key) {
   co_return co_await removeFromComponents(key, 0);
 }
 
-folly::coro::Task<Result<bool>> Cache::remove(ReadHandle&& handle) {
+folly::coro::movable_task<Result<bool>> Cache::remove(ReadHandle&& handle) {
   if (!handle || std::none_of(components_.begin(), components_.end(),
                               [&handle](const auto& component) {
                                 return component.get() == &handle.cache_;

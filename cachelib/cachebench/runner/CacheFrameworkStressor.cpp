@@ -260,7 +260,7 @@ const CacheConfig& CacheFrameworkStressor::validate(
   return cacheConfig;
 }
 
-folly::coro::Task<void> CacheFrameworkStressor::stressCoroutine(
+folly::coro::movable_task<void> CacheFrameworkStressor::stressCoroutine(
     WorkerStats& stats, OpLatencyRecorder* latency) {
   try {
     std::mt19937_64 gen(folly::Random::rand64());
@@ -306,8 +306,10 @@ folly::coro::Task<void> CacheFrameworkStressor::stressCoroutine(
   wg_->markFinish();
 }
 
-folly::coro::Task<OpResultType> CacheFrameworkStressor::executeOperation(
-    WorkerStats& stats, const Request& req, OpType op) {
+folly::coro::movable_task<OpResultType>
+CacheFrameworkStressor::executeOperation(WorkerStats& stats,
+                                         const Request& req,
+                                         OpType op) {
   // The request stays valid until this worker asks the generator for its next
   // request, and the worker resumes only on its own thread, so views into the
   // request remain valid across suspension.
@@ -363,7 +365,7 @@ folly::coro::Task<OpResultType> CacheFrameworkStressor::executeOperation(
   }
 }
 
-folly::coro::Task<OpResultType> CacheFrameworkStressor::setKey(
+folly::coro::movable_task<OpResultType> CacheFrameworkStressor::setKey(
     WorkerStats& stats,
     const std::string_view key,
     size_t size,
@@ -404,7 +406,7 @@ folly::coro::Task<OpResultType> CacheFrameworkStressor::setKey(
   co_return OpResultType::kSetSuccess;
 }
 
-folly::coro::Task<OpResultType> CacheFrameworkStressor::getKey(
+folly::coro::movable_task<OpResultType> CacheFrameworkStressor::getKey(
     WorkerStats& stats,
     const std::string_view key,
     size_t size,
@@ -431,7 +433,7 @@ folly::coro::Task<OpResultType> CacheFrameworkStressor::getKey(
   co_return OpResultType::kGetHit;
 }
 
-folly::coro::Task<OpResultType> CacheFrameworkStressor::deleteKey(
+folly::coro::movable_task<OpResultType> CacheFrameworkStressor::deleteKey(
     WorkerStats& stats, const std::string_view key) {
   auto result = co_await state_->instance_.cache_->remove(Key{key});
   if (result.hasError()) {

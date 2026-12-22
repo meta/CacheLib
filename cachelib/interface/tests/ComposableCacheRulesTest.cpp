@@ -70,7 +70,7 @@ std::string valueOf(const ReadHandle& handle) {
 
 class Pause {
  public:
-  folly::coro::Task<void> wait() {
+  folly::coro::movable_task<void> wait() {
     if (!entered_.exchange(true)) {
       started_.post();
     }
@@ -138,7 +138,7 @@ class ObservedRAM final : public RAMCacheComponent {
         tier_(tier),
         history_(history) {}
 
-  folly::coro::Task<Result<AllocatedDescriptor>> allocate(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> allocate(
       Key key, uint32_t size, uint32_t created, uint32_t ttl) override {
     if (key.str() == kKey && failAllocation.load()) {
       co_return makeError(Error::Code::NO_SPACE,
@@ -147,7 +147,7 @@ class ObservedRAM final : public RAMCacheComponent {
     co_return co_await RAMCacheComponent::allocate(key, size, created, ttl);
   }
 
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> insert(
       AllocatedHandle&& handle) override {
     const bool tracked = handle->getKey().str() == kKey;
     const auto version = tracked ? versionOf(handle->getMemory()) : 0;
@@ -170,8 +170,8 @@ class ObservedRAM final : public RAMCacheComponent {
     co_return result;
   }
 
-  folly::coro::Task<Result<std::optional<AllocatedHandle>>> insertOrReplace(
-      AllocatedHandle&& handle) override {
+  folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
+  insertOrReplace(AllocatedHandle&& handle) override {
     const bool tracked = handle->getKey().str() == kKey;
     const auto version = tracked ? versionOf(handle->getMemory()) : 0;
     auto result =
@@ -185,7 +185,7 @@ class ObservedRAM final : public RAMCacheComponent {
     co_return result;
   }
 
-  folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) override {
+  folly::coro::movable_task<Result<bool>> remove(ReadHandle&& handle) override {
     const bool tracked = handle->getKey().str() == kKey;
     const auto version = tracked ? versionOf(handle->getMemory()) : 0;
     auto result = co_await RAMCacheComponent::remove(std::move(handle));
@@ -195,7 +195,7 @@ class ObservedRAM final : public RAMCacheComponent {
     co_return result;
   }
 
-  folly::coro::Task<Result<bool>> remove(Key key) override {
+  folly::coro::movable_task<Result<bool>> remove(Key key) override {
     std::optional<uint64_t> version;
     if (key.str() == kKey) {
       auto found = co_await RAMCacheComponent::find(key);
@@ -210,7 +210,7 @@ class ObservedRAM final : public RAMCacheComponent {
     co_return result;
   }
 
-  folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
+  folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> find(
       Key key) override {
     auto result = co_await RAMCacheComponent::find(key);
     if (key.str() == kKey) {
@@ -221,7 +221,7 @@ class ObservedRAM final : public RAMCacheComponent {
     co_return result;
   }
 
-  folly::coro::Task<Result<std::optional<WriteDescriptor>>> findToWrite(
+  folly::coro::movable_task<Result<std::optional<WriteDescriptor>>> findToWrite(
       Key key) override {
     ++writeLookups;
     co_return co_await RAMCacheComponent::findToWrite(key);
@@ -271,7 +271,7 @@ std::unique_ptr<ObservedRAM> makeRAM(size_t tier, PublicationHistory& history) {
 
 class GatedConnector final : public Connector {
  public:
-  folly::coro::Task<Result<AllocatedDescriptor>> transfer(
+  folly::coro::movable_task<Result<AllocatedDescriptor>> transfer(
       ReadDescriptor source, AllocatedDescriptor destination) override {
     if (source.key().str() == kKey) {
       trackedCopies.fetch_add(1);
@@ -696,7 +696,7 @@ TEST_P(MutationRulesTest, ConflictingOlderWorkCannotPublishStaleVersion) {
     ASSERT_TRUE(evict());
   }
   auto replacement = allocate(kKey, 2);
-  auto mutate = [&]() -> folly::coro::Task<UnitResult> {
+  auto mutate = [&]() -> folly::coro::movable_task<UnitResult> {
     if (remove) {
       auto result = co_await cache_->remove(kKey);
       if (result.hasError()) {

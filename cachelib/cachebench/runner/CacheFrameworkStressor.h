@@ -57,29 +57,31 @@ class CacheFrameworkStressor : public CacheStressorBase {
 
   const CacheConfig& validate(const CacheConfig& config) const;
 
-  folly::coro::Task<void> stressCoroutine(WorkerStats& stats,
-                                          OpLatencyRecorder* latency);
+  folly::coro::movable_task<void> stressCoroutine(WorkerStats& stats,
+                                                  OpLatencyRecorder* latency);
 
-  folly::coro::Task<OpResultType> executeOperation(WorkerStats& stats,
-                                                   const Request& req,
-                                                   OpType op);
+  folly::coro::movable_task<OpResultType> executeOperation(WorkerStats& stats,
+                                                           const Request& req,
+                                                           OpType op);
 
-  folly::coro::Task<OpResultType> setKey(WorkerStats& stats,
-                                         std::string_view key,
-                                         size_t size,
-                                         uint32_t ttlSecs,
-                                         const AdmissionFeatures& featureMap,
-                                         const std::string& itemValue);
+  folly::coro::movable_task<OpResultType> setKey(
+      WorkerStats& stats,
+      std::string_view key,
+      size_t size,
+      uint32_t ttlSecs,
+      const AdmissionFeatures& featureMap,
+      const std::string& itemValue);
 
-  folly::coro::Task<OpResultType> getKey(WorkerStats& stats,
-                                         std::string_view key,
-                                         size_t size,
-                                         uint32_t ttlSecs,
-                                         const AdmissionFeatures& featureMap,
-                                         const std::string& itemValue);
+  folly::coro::movable_task<OpResultType> getKey(
+      WorkerStats& stats,
+      std::string_view key,
+      size_t size,
+      uint32_t ttlSecs,
+      const AdmissionFeatures& featureMap,
+      const std::string& itemValue);
 
-  folly::coro::Task<OpResultType> deleteKey(WorkerStats& stats,
-                                            std::string_view key);
+  folly::coro::movable_task<OpResultType> deleteKey(WorkerStats& stats,
+                                                    std::string_view key);
 
   void populateItem(interface::AllocatedHandle& handle,
                     const std::string& itemValue = "");

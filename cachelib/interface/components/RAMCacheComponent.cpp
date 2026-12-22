@@ -268,8 +268,11 @@ const std::string& RAMCacheComponent::getName() const noexcept {
   return cache_->config_.getCacheName();
 }
 
-folly::coro::Task<Result<AllocatedDescriptor>> RAMCacheComponent::allocate(
-    Key key, uint32_t size, uint32_t creationTime, uint32_t ttlSecs) {
+folly::coro::movable_task<Result<AllocatedDescriptor>>
+RAMCacheComponent::allocate(Key key,
+                            uint32_t size,
+                            uint32_t creationTime,
+                            uint32_t ttlSecs) {
   stats_->allocate_.throughput_.calls_.inc();
   // Latency is not tracked here; CacheAllocator already tracks it via
   // stats_.allocateLatency_. See getStats().
@@ -302,7 +305,7 @@ folly::coro::Task<Result<AllocatedDescriptor>> RAMCacheComponent::allocate(
   }
 }
 
-folly::coro::Task<Result<std::optional<ReadDescriptor>>>
+folly::coro::movable_task<Result<std::optional<ReadDescriptor>>>
 RAMCacheComponent::insert(AllocatedHandle&& handle) {
   stats_->insert_.throughput_.calls_.inc();
 
@@ -344,7 +347,7 @@ RAMCacheComponent::insert(AllocatedHandle&& handle) {
       toGenericHandle<ReadHandle>(*this, std::move(implHandle)));
 }
 
-folly::coro::Task<Result<std::optional<AllocatedHandle>>>
+folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
 RAMCacheComponent::insertOrReplace(AllocatedHandle&& handle) {
   stats_->insertOrReplace_.throughput_.calls_.inc();
 
@@ -386,7 +389,7 @@ RAMCacheComponent::insertOrReplace(AllocatedHandle&& handle) {
   }
 }
 
-folly::coro::Task<Result<std::optional<ReadDescriptor>>>
+folly::coro::movable_task<Result<std::optional<ReadDescriptor>>>
 RAMCacheComponent::find(Key key) {
   stats_->find_.throughput_.calls_.inc();
   auto latencyGuard = stats_->find_.latency_.start();
@@ -402,7 +405,7 @@ RAMCacheComponent::find(Key key) {
   co_return std::nullopt;
 }
 
-folly::coro::Task<Result<std::optional<WriteDescriptor>>>
+folly::coro::movable_task<Result<std::optional<WriteDescriptor>>>
 RAMCacheComponent::findToWrite(Key key) {
   stats_->findToWrite_.throughput_.calls_.inc();
   auto latencyGuard = stats_->findToWrite_.latency_.start();
@@ -436,7 +439,7 @@ folly::coro::AsyncGenerator<ReadDescriptor> RAMCacheComponent::iterator() {
   }
 }
 
-folly::coro::Task<Result<bool>> RAMCacheComponent::remove(Key key) {
+folly::coro::movable_task<Result<bool>> RAMCacheComponent::remove(Key key) {
   // calls_, hits_, and misses_ are not tracked here; CacheAllocator already
   // tracks them via stats_.numCacheRemoves and stats_.numCacheRemoveRamHits.
   // See getStats().
@@ -447,7 +450,8 @@ folly::coro::Task<Result<bool>> RAMCacheComponent::remove(Key key) {
   co_return removed;
 }
 
-folly::coro::Task<Result<bool>> RAMCacheComponent::remove(ReadHandle&& handle) {
+folly::coro::movable_task<Result<bool>> RAMCacheComponent::remove(
+    ReadHandle&& handle) {
   stats_->removeByHandle_.throughput_.calls_.inc();
 
   if (!handle) {

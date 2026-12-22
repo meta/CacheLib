@@ -83,7 +83,7 @@ class CacheComponent {
    * @return an AllocatedDescriptor suitable for writing to cache memory if
    * space was allocated or an error result otherwise
    */
-  virtual folly::coro::Task<Result<AllocatedDescriptor>> allocate(
+  virtual folly::coro::movable_task<Result<AllocatedDescriptor>> allocate(
       Key key, uint32_t size, uint32_t creationTime, uint32_t ttlSecs) = 0;
 
   /**
@@ -106,8 +106,8 @@ class CacheComponent {
    * inserted but not retained, or an error result otherwise (ALREADY_INSERTED
    * if the key is already in cache)
    */
-  virtual folly::coro::Task<Result<std::optional<ReadDescriptor>>> insert(
-      AllocatedHandle&& handle) = 0;
+  virtual folly::coro::movable_task<Result<std::optional<ReadDescriptor>>>
+  insert(AllocatedHandle&& handle) = 0;
 
   /**
    * Same as above, but replaces the item if it was already inserted into cache.
@@ -123,7 +123,7 @@ class CacheComponent {
    * the replaced item if it was replaced (no longer findable replaced) or an
    * error result otherwise
    */
-  virtual folly::coro::Task<Result<std::optional<AllocatedHandle>>>
+  virtual folly::coro::movable_task<Result<std::optional<AllocatedHandle>>>
   insertOrReplace(AllocatedHandle&& handle) = 0;
 
   /**
@@ -142,10 +142,10 @@ class CacheComponent {
    * @return a descriptor if found, std::nullopt if not found or an error result
    * otherwise
    */
-  virtual folly::coro::Task<Result<std::optional<ReadDescriptor>>> find(
+  virtual folly::coro::movable_task<Result<std::optional<ReadDescriptor>>> find(
       Key key) = 0;
-  virtual folly::coro::Task<Result<std::optional<WriteDescriptor>>> findToWrite(
-      Key key) = 0;
+  virtual folly::coro::movable_task<Result<std::optional<WriteDescriptor>>>
+  findToWrite(Key key) = 0;
 
   /**
    * Iterate over all items in the cache component. Co-await the returned
@@ -175,7 +175,7 @@ class CacheComponent {
    * @return a bool indicating whether the item was removed or an error result
    * otherwise
    */
-  virtual folly::coro::Task<Result<bool>> remove(Key key) = 0;
+  virtual folly::coro::movable_task<Result<bool>> remove(Key key) = 0;
 
   /**
    * Remove the item referenced by handle if it is still in cache. A newer item
@@ -186,7 +186,8 @@ class CacheComponent {
    * @return true if the item was removed, false if it had already been removed
    * or replaced, or an error result otherwise
    */
-  virtual folly::coro::Task<Result<bool>> remove(ReadHandle&& handle) = 0;
+  virtual folly::coro::movable_task<Result<bool>> remove(
+      ReadHandle&& handle) = 0;
 
   /**
    * Shut down the cache component. Persists state if the component was

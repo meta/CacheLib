@@ -23,8 +23,9 @@
 
 namespace facebook::cachelib::interface {
 
-folly::coro::Task<Result<AllocatedDescriptor>> MemcpyConnector::transfer(
-    ReadDescriptor source, AllocatedDescriptor destination) {
+folly::coro::movable_task<Result<AllocatedDescriptor>>
+MemcpyConnector::transfer(ReadDescriptor source,
+                          AllocatedDescriptor destination) {
   // Accessing a moved-from descriptor would dereference its empty handle, so
   // check before touching either one.
   if (!source || !destination) {
