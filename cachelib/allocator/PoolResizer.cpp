@@ -65,6 +65,10 @@ void PoolResizer::work() {
         XLOGF(DBG, "Moved a slab from classId {} for poolid: {}",
               static_cast<int>(classId), static_cast<int>(poolId));
         ++slabsReleased_;
+        if (classId == Slab::kInvalidClassId) {
+          numIterations++;
+          continue; // No allocation class to record a victim event for.
+        }
         const auto elapsed_time =
             static_cast<uint64_t>(util::getCurrentTimeMs() - now);
         // Log the event about the Pool which released the Slab along with

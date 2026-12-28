@@ -546,6 +546,9 @@ SlabReleaseContext MemoryPool::releaseFromFreeSlabs() {
 
   auto slab = freeSlabs_.back();
   freeSlabs_.pop_back();
+  // Count the slab while it is in flight, just like getSlabLocked().
+  // releaseSlab(kResize) subtracts it after returning it to the allocator.
+  currSlabAllocSize_ += Slab::kSize;
   return SlabReleaseContext{slab, id_, Slab::kInvalidClassId,
                             SlabReleaseMode::kResize};
 }

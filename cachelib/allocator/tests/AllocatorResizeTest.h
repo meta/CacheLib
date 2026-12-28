@@ -367,6 +367,8 @@ class AllocatorResizeTest : public AllocatorTest<AllocatorT> {
 
     ASSERT_EQ(alloc.getPool(poolId).getStats().allocatedSlabs(), 0);
     ASSERT_EQ(alloc.getPool(poolId).getCurrentAllocSize(), 0);
+    EXPECT_EQ(0, alloc.getPool(poolId).getCurrentUsedSize());
+    EXPECT_FALSE(alloc.getPool(poolId).overLimit());
   }
 
   void testBasicResize() {
