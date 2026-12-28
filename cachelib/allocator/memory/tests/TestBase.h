@@ -130,6 +130,10 @@ class AllocTestBase : public testing::Test {
 
   void pretendMadvise(SlabAllocator* alloc) { alloc->pretendMadvise_ = true; }
 
+  void pretendMadvise(MemoryAllocator* alloc) {
+    alloc->slabAllocator_.pretendMadvise_ = true;
+  }
+
   size_t getCurrentSlabAllocSize(const MemoryPool& pool) const {
     return pool.currSlabAllocSize_;
   }

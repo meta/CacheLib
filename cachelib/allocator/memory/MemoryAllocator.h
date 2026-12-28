@@ -643,8 +643,9 @@ class MemoryAllocator {
   template <typename AllocTraversalFn>
   uint64_t forEachAllocation(AllocTraversalFn&& callback) {
     uint64_t slabSkipped = 0;
-    for (unsigned int idx = 0; idx < slabAllocator_.getNumUsableSlabs();
-         ++idx) {
+    // Advised slabs can be at any index and are skipped by their header below.
+    const auto numSlabs = slabAllocator_.getNumUsableAndAdvisedSlabs();
+    for (unsigned int idx = 0; idx < numSlabs; ++idx) {
       Slab* slab = slabAllocator_.getSlabForIdx(idx);
       const auto slabHdr = slabAllocator_.getSlabHeader(slab);
       if (!slabHdr) {

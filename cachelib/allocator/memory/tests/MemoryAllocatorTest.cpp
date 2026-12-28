@@ -16,6 +16,8 @@
 
 #include <folly/Random.h>
 
+#include <cstdint>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -755,6 +757,57 @@ TEST_F(MemoryAllocatorTest, forEachAllocation) {
   forEachAllocationCount = 0;
   m.forEachAllocation(test_callback);
   ASSERT_EQ(forEachAllocationCount, 0);
+}
+
+TEST_F(MemoryAllocatorTest, forEachAllocationWithAdvisedSlab) {
+  constexpr uint32_t allocSize = Slab::kSize / 4;
+  constexpr size_t allocsPerSlab = Slab::kSize / allocSize;
+  const size_t allocatorSize = 12 * Slab::kSize;
+  void* memory = allocate(allocatorSize);
+  MemoryAllocator m(
+      getDefaultMemoryAllocatorConfig(std::set<uint32_t>{allocSize}), memory,
+      allocatorSize);
+  pretendMadvise(&m);
+  const size_t numSlabs = m.getMemorySizeInclAdvised() / Slab::kSize;
+  const auto pid = m.addPool(getRandomStr(), m.getMemorySizeInclAdvised());
+
+  const auto slabIdx = [&m](const void* ptr) {
+    const auto* base = static_cast<const uint8_t*>(m.getSlabMemoryInfo().first);
+    return static_cast<size_t>((static_cast<const uint8_t*>(ptr) - base) /
+                               Slab::kSize);
+  };
+  void* firstSlabAlloc = nullptr;
+  while (void* alloc = m.allocate(pid, allocSize)) {
+    if (slabIdx(alloc) == 0) {
+      firstSlabAlloc = alloc;
+    }
+  }
+  ASSERT_NE(firstSlabAlloc, nullptr);
+
+  // Advise away the first slab; the highest slab stays in use.
+  auto context = m.startSlabRelease(pid, 0, Slab::kInvalidClassId,
+                                    SlabReleaseMode::kAdvise, firstSlabAlloc);
+  ASSERT_FALSE(context.isReleased());
+  for (void* alloc : context.getActiveAllocations()) {
+    m.free(alloc);
+  }
+  m.completeSlabRelease(context);
+  ASSERT_EQ(m.numSlabsReclaimable(), 1);
+
+  std::set<size_t> visited;
+  size_t visitedAllocs = 0;
+  m.forEachAllocation([&](void* ptr, AllocInfo /* unused */) {
+    visited.insert(slabIdx(ptr));
+    ++visitedAllocs;
+    return true;
+  });
+
+  std::set<size_t> expected;
+  for (size_t idx = 1; idx < numSlabs; ++idx) {
+    expected.insert(idx);
+  }
+  EXPECT_EQ(visited, expected);
+  EXPECT_EQ(visitedAllocs, (numSlabs - 1) * allocsPerSlab);
 }
 
 TEST_F(MemoryAllocatorTest, isValidAllocSize) {
