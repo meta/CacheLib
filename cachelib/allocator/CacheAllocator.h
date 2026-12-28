@@ -38,6 +38,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 #pragma GCC diagnostic push
@@ -5626,7 +5627,7 @@ void CacheAllocator<CacheTrait>::overridePoolConfig(PoolId pid,
 
   auto& pool = allocator_->getPool(pid);
   for (unsigned int cid = 0; cid < pool.getNumClassId(); ++cid) {
-    DCHECK_NOTNULL(mmContainers_[pid][cid].get());
+    std::ignore = DCHECK_NOTNULL(mmContainers_[pid][cid].get());
     for (uint32_t shard = 0; shard < config_.mmContainerShards; ++shard) {
       MMConfig mmConfig = config;
       mmConfig.addExtraConfig(
