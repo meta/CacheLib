@@ -506,10 +506,12 @@ void setRSSMemoryAdvising(RSSMemoryFn provider) {
 }
 
 void printExceptionStackTraces() {
+#if FOLLY_HAVE_ELF && FOLLY_HAVE_DWARF
   auto exceptions = folly::exception_tracer::getCurrentExceptions();
   for (auto& exc : exceptions) {
     std::cerr << exc << std::endl;
   }
+#endif
 }
 
 } // namespace util
