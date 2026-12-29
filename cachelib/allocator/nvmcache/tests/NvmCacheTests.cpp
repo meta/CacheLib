@@ -967,6 +967,52 @@ TEST_F(NvmCacheTest, IceColdRoll) {
   }
 }
 
+// A cache that ran with an NvmCache can be attached from shared memory with
+// the NvmCache turned off. Its items keep their NvmClean flag, and replacing
+// or removing one of them must not touch the absent NvmCache.
+TEST_F(NvmCacheTest, AttachWithoutNvmReplacesAndRemovesNvmCleanItems) {
+  this->convertToShmCache();
+  const std::vector<std::string> keys = {"replaced", "removed", "accessIter"};
+  auto pid = this->poolId();
+  for (const auto& key : keys) {
+    auto it = this->cache().allocate(pid, key, 100);
+    ASSERT_NE(nullptr, it);
+    this->cache().insertOrReplace(it);
+    ASSERT_TRUE(this->pushToNvmCacheFromRamForTesting(key));
+    this->removeFromRamForTesting(key);
+    auto hdl = this->fetch(key, false /* ramOnly */);
+    ASSERT_NE(nullptr, hdl);
+    ASSERT_TRUE(hdl->isNvmClean());
+  }
+
+  ASSERT_EQ(LruAllocator::ShutDownStatus::kSuccess, this->shutDownCache());
+  cache_.reset();
+  allocConfig_.nvmConfig.clear();
+  cache_ = std::make_unique<LruAllocator>(LruAllocator::SharedMemAttach,
+                                          allocConfig_);
+  ASSERT_EQ(nullptr, this->getNvmCache());
+  for (const auto& key : keys) {
+    auto hdl = this->fetch(key, true /* ramOnly */);
+    ASSERT_NE(nullptr, hdl) << key;
+    ASSERT_TRUE(hdl->isNvmClean()) << key;
+  }
+
+  auto it = this->cache().allocate(pid, "replaced", 100);
+  ASSERT_NE(nullptr, it);
+  EXPECT_NE(nullptr, this->cache().insertOrReplace(it));
+  EXPECT_FALSE(this->fetch("replaced", true /* ramOnly */)->isNvmClean());
+
+  EXPECT_EQ(AllocatorT::RemoveRes::kSuccess, this->cache().remove("removed"));
+  EXPECT_FALSE(this->checkKeyExists("removed", true /* ramOnly */));
+
+  {
+    auto hdl = this->fetch("accessIter", true /* ramOnly */);
+    ASSERT_NE(nullptr, hdl);
+    EXPECT_EQ(AllocatorT::RemoveRes::kSuccess, this->cache().remove(hdl));
+  }
+  EXPECT_FALSE(this->checkKeyExists("accessIter", true /* ramOnly */));
+}
+
 // this test assumes that by default, the config we use does not move on slab
 // release.
 TEST_F(NvmCacheTest, EvictSlabRelease) {

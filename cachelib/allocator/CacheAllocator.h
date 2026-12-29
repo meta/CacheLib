@@ -4155,7 +4155,8 @@ CacheAllocator<CacheTrait>::insertOrReplace(const WriteHandle& handle) {
 
     replaced = accessContainer_->insertOrReplace(*(handle.getInternal()));
 
-    if (replaced && replaced->isNvmClean() && !replaced->isNvmEvicted()) {
+    if (nvmCache_ && replaced && replaced->isNvmClean() &&
+        !replaced->isNvmEvicted()) {
       // item is to be replaced and the destructor will be executed
       // upon memory released, mark it in nvm to avoid destructor
       // executed from nvm
@@ -4826,7 +4827,8 @@ CacheAllocator<CacheTrait>::removeImpl(HashedKey hk,
     success = accessContainer_->remove(item, RemoveContext::kNormal,
                                        config_.preRemoveCb);
 
-    if (removeFromNvm && success && item.isNvmClean() && !item.isNvmEvicted()) {
+    if (nvmCache_ && removeFromNvm && success && item.isNvmClean() &&
+        !item.isNvmEvicted()) {
       // item is to be removed and the destructor will be executed
       // upon memory released, mark it in nvm to avoid destructor
       // executed from nvm
@@ -4842,7 +4844,7 @@ CacheAllocator<CacheTrait>::removeImpl(HashedKey hk,
   // Enqueue delete to nvmCache if we know from the item that it was pulled in
   // from NVM. If the item was not pulled in from NVM, it is not possible to
   // have it be written to NVM.
-  if (removeFromNvm && item.isNvmClean()) {
+  if (nvmCache_ && removeFromNvm && item.isNvmClean()) {
     XDCHECK(tombstone);
     nvmCache_->remove(hk, std::move(tombstone));
   }
