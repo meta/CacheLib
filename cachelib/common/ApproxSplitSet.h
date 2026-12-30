@@ -53,6 +53,9 @@ class DropSet {
         table_{std::move(other.table_)} {}
 
   DropSet& operator=(DropSet&& other) noexcept {
+    if (this == &other) {
+      return *this;
+    }
     table_.reset();
     new (this) DropSet{std::move(other)};
     return *this;

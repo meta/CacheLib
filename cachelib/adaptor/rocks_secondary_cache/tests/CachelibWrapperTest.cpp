@@ -42,6 +42,9 @@ class CachelibWrapperTest : public ::testing::Test,
     ~TestItem() = default;
 
     TestItem& operator=(TestItem&& other) {
+      if (this == &other) {
+        return *this;
+      }
       buf_.reset();
       buf_ = std::move(other.buf_);
       size_ = other.size_;

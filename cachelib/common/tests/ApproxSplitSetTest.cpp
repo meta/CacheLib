@@ -34,6 +34,15 @@ uint64_t makeHash(const std::string& k) {
   return folly::hash::SpookyHashV2::Hash64(k.data(), k.size(), 0);
 }
 
+TEST(DropSet, SelfMoveAssign) {
+  DropSet<uint32_t> s{4};
+  s.insert(42);
+  auto& alias = s;
+  s = std::move(alias);
+  EXPECT_EQ(1, s.size());
+  EXPECT_TRUE(s.lookup(42));
+}
+
 TEST(ApproxSplitSet, Basic) {
   ApproxSplitSet s{6, 2};
   std::vector<std::string> keys;
