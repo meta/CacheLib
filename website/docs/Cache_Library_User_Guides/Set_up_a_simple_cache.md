@@ -91,7 +91,7 @@ To test the simple cache setup program `examples/simple_cache/main.cpp`:
     git clone https://github.com/facebook/CacheLib
     cd CacheLib
     sudo python3 ./build/fbcode_builder/getdeps.py install-system-deps --recursive cachelib
-    python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build cachelib
+    python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build --src-dir=. cachelib
     ```
 
 2. Locate the install directory and find the built libraries:

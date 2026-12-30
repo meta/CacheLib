@@ -57,13 +57,17 @@ On platforms without system dependencies, `getdeps.py` will download and build t
 
 ```sh
 # Build, using system dependencies if available
-python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build cachelib
+python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build --src-dir=. cachelib
 ```
 
 This command will:
 1. Download and build all necessary dependencies (folly, fbthrift, wangle, fizz, etc.)
-2. Build CacheLib with the appropriate configuration
+2. Build CacheLib from the current checkout with the appropriate configuration
 3. Install the built artifacts to a scratch directory
+
+`--src-dir=.` tells `getdeps.py` to build the checkout you are in. Without it,
+`getdeps.py` clones CacheLib's `main` branch into its scratch directory and
+builds that copy, so local changes are not built.
 
 The build may take several minutes on the first run as it compiles all dependencies. Subsequent builds will be much faster as only changed components are rebuilt.
 
@@ -76,7 +80,7 @@ By default, `getdeps.py` builds in Release mode with debug information. To chang
 By default `getdeps.py` will build the tests for CacheLib. To run them:
 
 ```sh
-python3 ./build/fbcode_builder/getdeps.py --allow-system-packages test cachelib
+python3 ./build/fbcode_builder/getdeps.py --allow-system-packages test --src-dir=. cachelib
 ```
 
 This will run the full test suite for CacheLib. Individual tests can be run from the build directory if needed.
@@ -91,7 +95,7 @@ python3 ./build/fbcode_builder/getdeps.py show-inst-dir cachelib
 
 The install directory contains:
 
-* `bin/` -- executables (e.g., `cachebench`, `cachebench-util`)
+* `bin/` -- executables (e.g., `cachebench`, `binary_trace_gen`)
 * `lib/` and `lib64/` -- library files (e.g., `libcachelib_allocator.so`)
 * `include/` -- header files for CacheLib
 * `test_configs/` -- sample CacheBench configurations
@@ -112,13 +116,13 @@ When working on CacheLib itself (e.g., tweaking caching algorithms or adding fea
 2. Rebuild CacheLib:
 
    ```sh
-   python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build cachelib
+   python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build --src-dir=. cachelib
    ```
 
 3. Run relevant tests to verify your changes:
 
    ```sh
-   python3 ./build/fbcode_builder/getdeps.py --allow-system-packages test cachelib
+   python3 ./build/fbcode_builder/getdeps.py --allow-system-packages test --src-dir=. cachelib
    ```
 
 4. Locate the updated binaries:
@@ -145,7 +149,7 @@ To update to the latest version:
 2. Rebuild with getdeps.py:
 
    ```sh
-   python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build cachelib
+   python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build --src-dir=. cachelib
    ```
 
 The `getdeps.py` script automatically handles updating and rebuilding all dependencies to compatible versions. This ensures that you always have a consistent set of libraries that work together.
@@ -154,7 +158,7 @@ If you encounter build issues after pulling, try cleaning the build artifacts an
 
 ```sh
 # getdeps.py will automatically rebuild dependencies as needed
-python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build cachelib
+python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build --src-dir=. cachelib
 ```
 
 ## Troubleshooting

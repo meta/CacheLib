@@ -17,26 +17,27 @@ git clone https://github.com/facebook/CacheLib
 cd CacheLib
 
 # Build CacheLib (includes test targets by default)
-python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build cachelib
+python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build --src-dir=. cachelib
 
 # Run all tests
-python3 ./build/fbcode_builder/getdeps.py --allow-system-packages test cachelib
+python3 ./build/fbcode_builder/getdeps.py --allow-system-packages test --src-dir=. cachelib
 ```
 
 ## Running individual unit tests
 
 After building with `getdeps.py`, you can run individual test binaries directly.
-Use `show-inst-dir` to find the build output directory (see [Locating build output](/docs/installation#locating-build-output)):
+They are installed in the `tests/` subdirectory of the install directory.
+Use `show-inst-dir` to find the install directory (see [Locating build output](/docs/installation#locating-build-output)):
 
 ```sh
 INST_DIR=$(python3 ./build/fbcode_builder/getdeps.py show-inst-dir cachelib)
-ls $INST_DIR/bin/
+ls $INST_DIR/tests/
 ```
 
 Example of running a single test binary:
 
 ```sh
-$ $INST_DIR/bin/allocator-test-ItemTest
+$ $INST_DIR/tests/allocator-test-ItemTest
 [==========] Running 6 tests from 1 test suite.
 [----------] Global test environment set-up.
 [----------] 6 tests from ItemTest

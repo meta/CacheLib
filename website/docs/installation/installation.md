@@ -43,15 +43,19 @@ git clone https://github.com/facebook/CacheLib
 cd CacheLib
 
 # Build, using system dependencies if available
-python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build cachelib
+python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build --src-dir=. cachelib
 ```
+
+`--src-dir=.` tells `getdeps.py` to build the checkout you are in. Without it,
+`getdeps.py` clones CacheLib's `main` branch into its scratch directory and
+builds that copy, so local changes or a checked-out release are not built.
 
 ## Run tests
 
 By default `getdeps.py` will build the tests for CacheLib. To run them:
 
 ```sh
-python3 ./build/fbcode_builder/getdeps.py --allow-system-packages test cachelib
+python3 ./build/fbcode_builder/getdeps.py --allow-system-packages test --src-dir=. cachelib
 ```
 
 See [Testing](/docs/installation/testing) for more details on running individual tests.
