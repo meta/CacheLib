@@ -243,10 +243,14 @@ TEST(Util, SysctlTests) {
   }
 }
 
+#ifdef __linux__
 TEST(Util, MemAvailable) { EXPECT_GT(util::getMemAvailable(), 0); }
+#endif
 
 namespace {
+#ifdef __linux__
 size_t mockCgroupMemProviderZero() { return 0; }
+#endif
 
 size_t mockCgroupMemProviderFixed() {
   return 1024ULL * 1024 * 1024; // 1 GB
@@ -257,6 +261,7 @@ size_t mockRSSProviderFixed() {
 }
 } // namespace
 
+#ifdef __linux__
 TEST(Util, CgroupMemoryAdvising) {
   auto memBefore = util::getMemAvailable();
   EXPECT_GT(memBefore, 0);
@@ -271,14 +276,18 @@ TEST(Util, CgroupMemoryAdvising) {
   util::setCgroupMemoryAdvising(nullptr);
 }
 
+#endif
+
 TEST(Util, CgroupMemoryAdvisingWithProvider) {
   util::setCgroupMemoryAdvising(mockCgroupMemProviderFixed);
   auto mem = util::getMemAvailable();
   EXPECT_EQ(mem, 1024ULL * 1024 * 1024);
 
   util::setCgroupMemoryAdvising(nullptr);
+#ifdef __linux__
   auto memHost = util::getMemAvailable();
   EXPECT_GT(memHost, 0);
+#endif
 }
 
 TEST(Util, RSSMemoryAdvisingWithProvider) {
@@ -286,7 +295,9 @@ TEST(Util, RSSMemoryAdvisingWithProvider) {
   EXPECT_EQ(util::getRSSBytes(), 2ULL * 1024 * 1024 * 1024);
 
   util::setRSSMemoryAdvising(nullptr);
+#ifdef __linux__
   EXPECT_GT(util::getRSSBytes(), 0);
+#endif
 }
 
 TEST(Util, CounterVisitor) {

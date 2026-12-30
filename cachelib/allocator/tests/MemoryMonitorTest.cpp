@@ -90,6 +90,7 @@ TEST(MemoryMonitorTest, decreasingRateLimiter) {
   }
 }
 
+#ifdef __linux__
 namespace {
 size_t mockCgroupMemProviderZero() { return 0; }
 } // namespace
@@ -107,6 +108,8 @@ TEST(MemoryMonitorTest, CgroupMemoryConfig) {
 
   util::setCgroupMemoryAdvising(nullptr);
 }
+
+#endif
 
 } // namespace tests
 } // namespace cachelib
