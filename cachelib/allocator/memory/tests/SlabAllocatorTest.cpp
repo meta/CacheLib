@@ -45,7 +45,11 @@ SlabAllocator::Config getDefaultConfig() {
 }
 
 bool isPageMapped(const void* page) {
+#ifdef __linux__
   unsigned char resident = 0;
+#else
+  char resident = 0;
+#endif
   return mincore(const_cast<void*>(page), util::getPageSize(), &resident) == 0;
 }
 

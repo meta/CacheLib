@@ -308,7 +308,11 @@ TEST(Util, MmapAlignedZeroedMemoryNormalPaddingReleased) {
         static_cast<uint8_t*>(util::mmapAlignedZeroedMemory(alignment, bytes));
     auto cleanup = folly::makeGuard([&] { munmap(memory, bytes); });
     const auto rounded = (bytes + pageSize - 1) / pageSize * pageSize;
+#ifdef __linux__
     unsigned char resident = 0;
+#else
+    char resident = 0;
+#endif
     const auto tail = static_cast<void*>(memory + rounded);
     const auto tailResult = mincore(tail, pageSize, &resident);
     const auto tailError = errno;
