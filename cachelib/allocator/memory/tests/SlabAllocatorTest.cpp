@@ -670,6 +670,7 @@ TEST_F(SlabAllocatorTest, LockMemorySaveState) {
   }
 }
 
+#ifdef __linux__
 TEST_F(SlabAllocatorTest, AdviseRelease) {
   const size_t numSlabs = 40;
   const size_t numAdviseSlabs = 20;
@@ -742,6 +743,8 @@ TEST_F(SlabAllocatorTest, AdviseRelease) {
   ASSERT_TRUE(memRssAfter2 > memRssAfter);
 }
 
+#endif
+
 TEST_F(SlabAllocatorTest, ReclaimSlabWriteFaultsPages) {
   const size_t numSlabs = 4;
   const size_t size = numSlabs * Slab::kSize;
@@ -772,6 +775,7 @@ TEST_F(SlabAllocatorTest, ReclaimSlabWriteFaultsPages) {
   }
 }
 
+#ifdef __linux__
 void testAdvise(SlabAllocator& s,
                 const size_t numSlabs,
                 const size_t numAdviseSlabs,
@@ -865,6 +869,8 @@ TEST_F(SlabAllocatorTest, AdviseSaveRestore) {
     testRestoreAndAdvise(r, numAdviseSlabs, memory, size);
   }
 }
+
+#endif
 
 TEST_F(SlabAllocatorTest, ReducedFragmentationUniqueChunksPerSlab) {
   auto runTest = [](double factor, uint32_t maxSize, uint32_t minSize) {
