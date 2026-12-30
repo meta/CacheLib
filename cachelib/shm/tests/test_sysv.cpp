@@ -130,6 +130,8 @@ TEST_F(SysVShmTest, MemoryRetention) {
   checkMemory(addr, shmSize, magicVal);
 }
 
+#ifdef __linux__
+// MADV_DONTDUMP and /proc/self/smaps exist only on Linux.
 TEST_F(SysVShmTest, ReferenceMappingExcludedFromCoredump) {
   SysVShmSegment s(ShmNew, getName(), shmSize);
   auto addr = getMapAddr();
@@ -145,3 +147,4 @@ TEST_F(SysVShmTest, ReferenceMappingExcludedFromCoredump) {
   EXPECT_TRUE(vmFlags.begin()->second.contains("dd"));
   s.unMap(addr);
 }
+#endif

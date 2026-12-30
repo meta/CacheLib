@@ -61,6 +61,8 @@ void ShmTest::testPageSize(size_t p, bool posix) {
   });
 }
 
+#ifdef __linux__
+// getPageSizeInSMap reads /proc/self/smaps, which only Linux has.
 TEST(PageSize, MappingWithColonInPath) {
   folly::test::TemporaryFile file("cachelib:page-size");
   const size_t size = PageSize::systemPageSize();
@@ -72,6 +74,7 @@ TEST(PageSize, MappingWithColonInPath) {
 
   EXPECT_EQ(size, PageSize::getPageSizeInSMap(addr));
 }
+#endif
 
 TEST_F(ShmTestPosix, HugePageRequiresMount) {
   ShmSegmentOpts opts{PageSize(PageSize::kHugePageSize2MB)};
@@ -85,9 +88,12 @@ TEST_F(ShmTestPosix, HugePageRequiresMount) {
 // cmdline / sysctl) and, for POSIX, a hugetlbfs mount via kHugetlbfsMountEnv.
 // They skip when those are absent (e.g. sandcastle) rather than fail.
 
+#ifdef __linux__
+// This checks the page size in /proc/self/smaps, which only Linux has.
 TEST_F(ShmTestPosix, PageSizesNormal) {
   testPageSize(PageSize::kNormalPageSize, true);
 }
+#endif
 
 TEST_F(ShmTestPosix, PageSizesTwoMB) {
   if (!hugePagesUsable(PageSize::kHugePageSize2MB, true)) {
@@ -96,9 +102,12 @@ TEST_F(ShmTestPosix, PageSizesTwoMB) {
   testPageSize(PageSize::kHugePageSize2MB, true);
 }
 
+#ifdef __linux__
+// This checks the page size in /proc/self/smaps, which only Linux has.
 TEST_F(ShmTestSysV, PageSizesNormal) {
   testPageSize(PageSize::kNormalPageSize, false);
 }
+#endif
 
 TEST_F(ShmTestSysV, PageSizesTwoMB) {
   if (!hugePagesUsable(PageSize::kHugePageSize2MB, false)) {

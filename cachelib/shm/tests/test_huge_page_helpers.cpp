@@ -45,7 +45,7 @@ TEST(HugePageHelpers, SizeToShift) {
   // Validate that the public flag helpers correctly encode log2(pageSize)
   // hugePageMmapFlags()  == MAP_HUGETLB | (log2(size) << MAP_HUGE_SHIFT)
   // hugePageShmgetFlags() == SHM_HUGETLB | (log2(size) << SHM_HUGE_SHIFT)
-  auto validate = [](size_t sz, uint32_t expectedShift) {
+  auto validate = [](size_t sz, [[maybe_unused]] uint32_t expectedShift) {
     PageSize ps(sz);
 
     const int mmapFlags = ps.hugePageMmapFlags();

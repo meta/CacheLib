@@ -175,6 +175,8 @@ TEST_F(PosixShmTest, RemoveWithMMap) {
   checkMemory(addr, size, 0);
 }
 
+#ifdef __linux__
+// MADV_DONTDUMP and /proc/self/smaps exist only on Linux.
 TEST_F(PosixShmTest, ReferenceMappingExcludedFromCoredump) {
   PosixShmSegment s(ShmNew, segmentName, getRandomSize());
   auto addr = getNewUnmappedAddr();
@@ -189,3 +191,4 @@ TEST_F(PosixShmTest, ReferenceMappingExcludedFromCoredump) {
   EXPECT_TRUE(vmFlags.begin()->second.contains("dd"));
   s.unMap(addr);
 }
+#endif

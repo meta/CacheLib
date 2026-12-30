@@ -47,7 +47,10 @@ void ShmTest::testCreateAttach(bool posix) {
     ASSERT_FALSE(s.isMapped());
     ASSERT_TRUE(s.mapAddress(addr));
 
+#ifdef __linux__
+    // getPageSizeInSMap reads /proc/self/smaps, which only Linux has.
     ASSERT_EQ(ps.getPageSize(), ps.getPageSizeInSMap(addr));
+#endif
 
     ASSERT_TRUE(s.isMapped());
     checkMemory(addr, s.getSize(), 0);
