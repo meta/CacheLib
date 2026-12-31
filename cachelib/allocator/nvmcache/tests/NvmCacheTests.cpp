@@ -19,7 +19,9 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
 #include <climits>
+#include <cstring>
 #include <set>
 #include <thread>
 
@@ -1299,6 +1301,71 @@ TEST_F(NvmCacheTest, ChainedItemsModifyAccessible) {
       }
     }
   }
+}
+
+TEST_F(NvmCacheTest, ReplaceDuringChainedItemMoveDoesNotResurrectOldValue) {
+  constexpr folly::StringPiece key{"replace-during-move"};
+  constexpr uint32_t parentSize = 100;
+  constexpr uint32_t childSize = 512;
+  poolSize_ = 16 * 1024 * 1024;
+  poolAllocsizes_ = {256, 1024};
+
+  std::thread writer;
+  WriteHandle replacement;
+  WriteHandle replaced;
+  const Item* oldParent = nullptr;
+  Item* oldChild = nullptr;
+
+  auto& config = getConfig();
+  config.configureChainedItems();
+  config.enableMovingOnSlabRelease([&](Item& src, Item& dst, Item* parent) {
+    std::memcpy(dst.getMemory(), src.getMemory(), src.getSize());
+    if (&src != oldChild || !parent) {
+      return;
+    }
+    writer =
+        std::thread([&] { replaced = cache().insertOrReplace(replacement); });
+    // Once A is unlinked from the index, B is published and the writer has
+    // registered its pending handle to A.
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (parent->isAccessible() &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    EXPECT_FALSE(parent->isAccessible());
+  });
+  auto& allocator = makeCache();
+  {
+    auto original = allocator.allocate(poolId(), key, parentSize);
+    ASSERT_NE(nullptr, original);
+    auto child = allocator.allocateChainedItem(original, childSize);
+    ASSERT_NE(nullptr, child);
+    std::memset(original->getMemory(), 'A', parentSize);
+    std::memset(child->getMemory(), 'a', childSize);
+    oldParent = original.get();
+    oldChild = child.get();
+    allocator.addChainedItem(original, std::move(child));
+    insertOrReplace(original);
+  }
+  ASSERT_TRUE(pushToNvmCacheFromRamForTesting(key));
+  allocator.flushNvmCache();
+  ASSERT_NE(nullptr, inspectCache(key).second);
+
+  replacement = allocator.allocate(poolId(), key, parentSize);
+  ASSERT_NE(nullptr, replacement);
+  std::memset(replacement->getMemory(), 'B', parentSize);
+  releaseSlabFor(oldChild);
+  ASSERT_TRUE(writer.joinable());
+  writer.join();
+
+  EXPECT_EQ(oldParent, replaced.get());
+  EXPECT_EQ(replacement.get(), allocator.peek(key).get());
+  replaced.reset();
+
+  EXPECT_EQ(AllocatorT::RemoveRes::kSuccess, allocator.remove(key));
+  allocator.flushNvmCache();
+  EXPECT_EQ(nullptr, allocator.find(key));
 }
 
 TEST_F(NvmCacheTest, EncodeDecode) {

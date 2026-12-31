@@ -404,6 +404,7 @@ class CACHELIB_PACKED_ATTR CacheItem {
    */
   bool markMoving();
   RefcountWithFlags::Value unmarkMoving() noexcept;
+  void unmarkMovingKeepRef() noexcept;
   bool isMoving() const noexcept;
 
   /** This function attempts to mark item as exclusive.
@@ -864,6 +865,11 @@ bool CacheItem<CacheTrait>::markMoving() {
 template <typename CacheTrait>
 RefcountWithFlags::Value CacheItem<CacheTrait>::unmarkMoving() noexcept {
   return ref_.unmarkMoving();
+}
+
+template <typename CacheTrait>
+void CacheItem<CacheTrait>::unmarkMovingKeepRef() noexcept {
+  ref_.unmarkMovingKeepRef();
 }
 
 template <typename CacheTrait>

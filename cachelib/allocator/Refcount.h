@@ -382,22 +382,17 @@ class FOLLY_PACK_ATTR RefcountWithFlags {
 
   Value unmarkMoving() noexcept {
     XDCHECK(isMoving());
-    auto predicate = [](const Value curValue) {
-      XDCHECK((curValue & kAccessRefMask) != 0);
-      return true;
-    };
+    XDCHECK_EQ(getRaw() & kAccessRefMask, 1u);
+    const Value bitMask = ~(getAdminRef<kExclusive>() | kAccessRefMask);
+    return __atomic_and_fetch(&refCount_, bitMask, __ATOMIC_ACQ_REL) & kRefMask;
+  }
 
-    Value retValue;
-    auto newValue = [&retValue](const Value curValue) {
-      retValue =
-          (curValue - static_cast<Value>(1)) & ~getAdminRef<kExclusive>();
-      return retValue;
-    };
-
-    auto updated = atomicUpdateValue(predicate, newValue);
-    XDCHECK(updated);
-
-    return retValue & kRefMask;
+  /** Clears the moving flag and transfers the moving reference to the caller.
+   */
+  void unmarkMovingKeepRef() noexcept {
+    XDCHECK(isMoving());
+    const Value bitMask = ~getAdminRef<kExclusive>();
+    __atomic_and_fetch(&refCount_, bitMask, __ATOMIC_ACQ_REL);
   }
 
   bool isMoving() const noexcept {
