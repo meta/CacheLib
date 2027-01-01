@@ -247,8 +247,8 @@ TEST_F(ChainedHashTest, IteratorWithThrottler) {
   std::set<std::string> visitedKeys;
 
   facebook::cachelib::util::Throttler::Config config;
-  config.sleepMs = 2000;
-  config.workMs = 5;
+  config.sleepMs = 100;
+  config.workMs = 0;
   auto iter1 = c.begin(config);
 
   // get total time of iteration with throttler
