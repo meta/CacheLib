@@ -63,6 +63,7 @@ target_link_libraries(cachelib_navy PUBLIC
   cachelib_common
   cachelib_shm
   cachelib_nvmitem
+  Boost::regex
   GTest::gmock
   )
 
