@@ -226,8 +226,14 @@ class Cache {
   // whether any component removed it, or the first error.
   folly::coro::movable_task<Result<bool>> removeFromComponents(Key key,
                                                                size_t first);
-  folly::coro::movable_task<FindResult> findIngress(Key key);
+  static FindResult toIngressResult(
+      Result<std::optional<ReadDescriptor>> found);
+  // Shared by multi-tier exists() and findToWrite() so their lookups are not
+  // counted in find()'s read stats.
   folly::coro::movable_task<FindResult> findImpl(Key key);
+  // Search every tier, ingress included: the item may have arrived there since
+  // it was last checked. Concurrent calls for a key share one search.
+  folly::coro::movable_task<FindResult> findCoalesced(Key key);
   folly::coro::movable_task<InFlightTransfers::LookupOutcome> runLookup(
       Key key, const InFlightTransfers::LookupScan& scan);
   folly::coro::movable_task<InFlightTransfers::LookupOutcome> promote(

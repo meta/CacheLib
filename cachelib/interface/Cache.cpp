@@ -189,24 +189,32 @@ folly::coro::movable_task<Result<bool>> Cache::exists(Key key) {
   co_return result->has_value();
 }
 
-folly::coro::movable_task<Cache::FindResult> Cache::findIngress(Key key) {
-  auto found = co_await components_.front()->find(key);
+Cache::FindResult Cache::toIngressResult(
+    Result<std::optional<ReadDescriptor>> found) {
   if (found.hasError()) {
-    co_return folly::makeUnexpected(std::move(found).error());
+    return folly::makeUnexpected(std::move(found).error());
   }
   if (!found->has_value()) {
-    co_return std::nullopt;
+    return std::nullopt;
   }
   if (!found->value().isHandleBacked()) {
-    co_return makeError(Error::Code::UNIMPLEMENTED,
-                        "ingress must return handle-backed descriptors");
+    return makeError(Error::Code::UNIMPLEMENTED,
+                     "ingress must return handle-backed descriptors");
   }
-  co_return std::move(found).value().value().release();
+  return std::move(found).value().value().release();
 }
 
 folly::coro::movable_task<Cache::FindResult> Cache::find(Key key) {
   compositionStats_->readLookupCalls.inc();
-  auto result = co_await findImpl(key);
+  auto ingress = toIngressResult(co_await components_.front()->find(key));
+  if (ingress.hasValue() && ingress->has_value()) {
+    compositionStats_->readIngressHandles.inc();
+    co_return std::move(ingress);
+  }
+  if (components_.size() == 1 || ingress.hasError()) {
+    co_return std::move(ingress);
+  }
+  auto result = co_await findCoalesced(key);
   if (result.hasValue() && result->has_value()) {
     if (isInIngress(result->value())) {
       compositionStats_->readIngressHandles.inc();
@@ -218,10 +226,14 @@ folly::coro::movable_task<Cache::FindResult> Cache::find(Key key) {
 }
 
 folly::coro::movable_task<Cache::FindResult> Cache::findImpl(Key key) {
-  auto fast = co_await findIngress(key);
-  if (components_.size() == 1 || fast.hasError() || fast->has_value()) {
-    co_return std::move(fast);
+  auto ingress = toIngressResult(co_await components_.front()->find(key));
+  if (components_.size() == 1 || ingress.hasError() || ingress->has_value()) {
+    co_return std::move(ingress);
   }
+  co_return co_await findCoalesced(key);
+}
+
+folly::coro::movable_task<Cache::FindResult> Cache::findCoalesced(Key key) {
   auto result = co_await inFlight_.coalesceLookup(
       key, [this, key](const InFlightTransfers::LookupScan& scan) {
         return runLookup(key, scan);

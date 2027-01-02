@@ -166,6 +166,29 @@ CO_TEST(CacheConfigurationTest, SingleComponentExistsAcceptsDetachedHits) {
   EXPECT_OK(cache.shutdown());
 }
 
+CO_TEST(CacheConfigurationTest, IngressLookupErrorSkipsLowerTier) {
+  RAMCacheFactory factory;
+  auto makeTier = [&factory] {
+    auto native = factory.create();
+    return std::make_unique<DetachedLookupRAM>(
+        std::move(static_cast<RAMCacheComponent&>(*native)));
+  };
+  auto lower = makeTier();
+  auto& observedLower = *lower;
+  std::vector<std::unique_ptr<CacheComponent>> components;
+  components.reserve(2);
+  components.push_back(makeTier());
+  components.push_back(std::move(lower));
+  Cache cache(std::move(components));
+
+  auto result = co_await cache.find("error");
+  CO_ASSERT_TRUE(result.hasError());
+  EXPECT_EQ(result.error().code_, Error::Code::FIND_FAILED);
+  EXPECT_EQ(result.error().error_, "injected lookup error");
+  EXPECT_EQ(observedLower.asyncFinds, 0);
+  EXPECT_OK(cache.shutdown());
+}
+
 CO_TEST(CacheConfigurationTest, IteratorLeavesItemsInTheirOriginalTiers) {
   RAMCacheFactory factory;
   std::vector<std::unique_ptr<CacheComponent>> components;
@@ -269,6 +292,14 @@ CO_TYPED_TEST(CacheTest, AllocateInsertFindAndExists) {
   EXPECT_EQ(std::string(static_cast<const char*>(handle->getMemory()),
                         handle->getMemorySize()),
             value);
+}
+
+CO_TYPED_TEST(CacheTest, FindMissCountsLookupOnly) {
+  auto result = CO_ASSERT_OK(co_await this->cache_->find("missing"));
+  EXPECT_FALSE(result.has_value());
+  const auto stats = this->cache_->getCompositionStats();
+  EXPECT_EQ(stats.readLookupCalls, 1);
+  EXPECT_EQ(stats.readIngressHandles, 0);
 }
 
 CO_TYPED_TEST(CacheTest, InsertOrReplaceOverwritesExistingValue) {

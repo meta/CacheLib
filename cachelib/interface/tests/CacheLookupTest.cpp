@@ -631,6 +631,16 @@ INSTANTIATE_TEST_SUITE_P(CopyOutcomes,
                                              : "WithoutException";
                          });
 
+CO_TEST_F(CacheLookupTest, IngressHitSkipsCoordinatedLookup) {
+  put(*ingress_, "ingress");
+  EXPECT_TRUE(CO_ASSERT_OK(co_await cache_->find("key")));
+  const auto stats = cache_->getCompositionStats();
+  EXPECT_EQ(stats.readLookupCalls, 1);
+  EXPECT_EQ(stats.readIngressHandles, 1);
+  EXPECT_EQ(stats.nonIngressHandles, 0);
+  EXPECT_EQ(stats.lookupOwners, 0);
+}
+
 TEST_F(CacheLookupTest, IngressHitReturnsWithoutPromotion) {
   put(*ingress_, "ingress");
   auto indexed = ASSERT_OK(folly::coro::blockingWait(ingress_->find("key")));
