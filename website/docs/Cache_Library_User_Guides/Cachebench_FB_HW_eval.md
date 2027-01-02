@@ -35,7 +35,7 @@ mdadm --create /dev/md0 --force --raid-devices=2 --level=0 --chunk=256 /dev/nvme
     git clone https://github.com/facebook/CacheLib
     cd CacheLib
     sudo python3 ./build/fbcode_builder/getdeps.py install-system-deps --recursive cachelib
-    python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build cachelib
+    python3 ./build/fbcode_builder/getdeps.py --allow-system-packages build --src-dir=. cachelib
     ```
 
     Note: it will take several minutes to build and install all dependencies.
