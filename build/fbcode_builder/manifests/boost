@@ -92,3 +92,6 @@ CMAKE_CXX_STANDARD_REQUIRED=ON
 # downstream shared libraries (e.g. rebalancer's librebalancer.so). getdeps
 # only turns this on for --shared-lib builds.
 CMAKE_POSITION_INDEPENDENT_CODE=ON
+# Some Boost 1.83 libraries, such as Predef, ask for a CMake older than 3.5,
+# which CMake 4 refuses to configure without this.
+CMAKE_POLICY_VERSION_MINIMUM=3.5

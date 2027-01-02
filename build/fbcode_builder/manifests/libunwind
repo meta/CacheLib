@@ -23,3 +23,6 @@ subdir = libunwind-f081cf42917bdd5c428b77850b473f31f81767cf
 --with-pic
 --disable-zlibdebuginfo
 --disable-minidebuginfo
+# We only need the library. Some of libunwind's own tests do not compile as
+# C23, the default since GCC 15.
+--disable-tests
